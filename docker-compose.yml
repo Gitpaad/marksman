@@ -1,0 +1,10 @@
+version: '3.8'
+services:
+  marksman:
+    build: .
+    container_name: marksman
+    restart: unless-stopped
+    ports:
+      - "6600:6600"
+    volumes:
+      - ./marksman.db:/app/marksman.db
