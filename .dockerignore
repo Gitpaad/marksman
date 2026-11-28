@@ -1,0 +1,7 @@
+.git
+data
+*.db
+*.db-*
+*.token
+tests
+__pycache__

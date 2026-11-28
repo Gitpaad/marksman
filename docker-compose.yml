@@ -1,10 +1,18 @@
-version: '3.8'
 services:
   marksman:
     build: .
     container_name: marksman
     restart: unless-stopped
     ports:
-      - "6600:6600"
+      # Only reachable from this machine. To open it to the network, use
+      # "6600:6600" and put HTTPS (reverse proxy) in front.
+      - "127.0.0.1:6600:6600"
     volumes:
-      - ./marksman.db:/app/marksman.db
+      # Database and access token (marksman.token).
+      - marksman-data:/app/data
+    # environment:
+    #   MARKSMAN_TOKEN: "choose-a-long-random-value"
+    #   MARKSMAN_HOSTNAMES: "bookmarks.example.com"
+
+volumes:
+  marksman-data:

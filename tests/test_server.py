@@ -1,0 +1,390 @@
+"""End-to-end tests: real server on a free port with a temporary database."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+import server
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = "test-token-0123456789abcdef"
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+class ServerTestCase(unittest.TestCase):
+    token = TOKEN
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, "marksman.db")
+        self.httpd = server.MarksmanServer(("127.0.0.1", 0), server.Store(self.db), self.token)
+        self.port = self.httpd.server_address[1]
+        thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def call(self, method, path, body=None, headers=None, token=True, raw=None):
+        h = {"Host": f"127.0.0.1:{self.port}"}
+        if token and self.token:
+            h["X-Marksman-Token"] = self.token
+        data = raw
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=data, headers=h)
+            r = conn.getresponse()
+            payload = r.read()
+            ctype = r.getheader("Content-Type", "")
+            parsed = json.loads(payload) if ctype.startswith("application/json") and payload else payload
+            return r.status, parsed, dict(r.getheaders())
+        finally:
+            conn.close()
+
+    def add(self, **fields):
+        fields.setdefault("url", "https://example.com/")
+        status, b, _ = self.call("POST", "/api/bookmarks", fields)
+        self.assertEqual(status, 201, b)
+        return b
+
+
+class TestAccess(ServerTestCase):
+    def test_token_required(self):
+        status, body, _ = self.call("GET", "/api/bookmarks", token=False)
+        self.assertEqual(status, 401)
+        status, _, _ = self.call("GET", "/api/bookmarks", headers={"X-Marksman-Token": "wrong"}, token=False)
+        self.assertEqual(status, 401)
+        status, _, _ = self.call("GET", "/api/bookmarks", headers={"X-Marksman-Token": "ä"}, token=False)
+        self.assertEqual(status, 401)
+
+    def test_ui_needs_no_token(self):
+        status, body, headers = self.call("GET", "/", token=False)
+        self.assertEqual(status, 200)
+        self.assertIn(b"/static/app.js", body)
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+        self.assertNotIn("unsafe-inline", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+
+    def test_foreign_host_rejected(self):
+        status, _, _ = self.call("GET", "/", headers={"Host": "evil.example:6600"})
+        self.assertEqual(status, 403)
+
+    def test_foreign_origin_rejected(self):
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"},
+                                 headers={"Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"},
+                                 headers={"Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual(status, 201)
+
+    def test_json_required_for_writes(self):
+        status, _, _ = self.call("POST", "/api/bookmarks", raw=b"url=https://example.com",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 415)
+
+    def test_no_cors(self):
+        _, _, headers = self.call("GET", "/api/bookmarks", headers={"Origin": "https://evil.example"})
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_static_whitelist(self):
+        for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/server.py", "/static/x.js"):
+            status, _, _ = self.call("GET", path)
+            self.assertEqual(status, 404, path)
+        for path in ("/static/app.js", "/static/style.css", "/favicon.ico"):
+            status, _, _ = self.call("GET", path)
+            self.assertEqual(status, 200, path)
+
+    def test_oversized_request(self):
+        status, _, _ = self.call("POST", "/api/bookmarks", raw=b"{}",
+                                 headers={"Content-Type": "application/json",
+                                          "Content-Length": str(server.MAX_REQUEST_BYTES + 1)})
+        self.assertEqual(status, 413)
+
+
+class TestNoToken(ServerTestCase):
+    token = None
+
+    def test_open_without_token(self):
+        status, _, _ = self.call("GET", "/api/bookmarks")
+        self.assertEqual(status, 200)
+
+
+class TestBookmarks(ServerTestCase):
+    def test_crud(self):
+        b = self.add(url="example.com/page", title="", tags=" dev , Python,dev ,, ")
+        self.assertEqual(b["url"], "https://example.com/page")
+        self.assertEqual(b["title"], "https://example.com/page")
+        self.assertEqual(b["tags"], "dev,Python")
+        self.assertIsNone(b["icon_id"])
+        self.assertNotIn("favicon", b)
+        status, got, _ = self.call("GET", f"/api/bookmarks/{b['id']}")
+        self.assertEqual((status, got["id"]), (200, b["id"]))
+        status, upd, _ = self.call("PUT", f"/api/bookmarks/{b['id']}", {"starred": True, "title": "T"})
+        self.assertEqual(status, 200)
+        self.assertTrue(upd["starred"])
+        self.assertEqual(upd["title"], "T")
+        self.assertEqual(upd["url"], b["url"])
+        status, _, _ = self.call("DELETE", f"/api/bookmarks/{b['id']}")
+        self.assertEqual(status, 200)
+        for method in ("GET", "DELETE"):
+            status, _, _ = self.call(method, f"/api/bookmarks/{b['id']}")
+            self.assertEqual(status, 404)
+        status, _, _ = self.call("PUT", "/api/bookmarks/999", {"title": "x"})
+        self.assertEqual(status, 404)
+
+    def test_dangerous_urls_rejected(self):
+        for url in ("javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,<script>",
+                    "vbscript:x", "file:///etc/passwd", "https://", "http://exa\nmple.com", ""):
+            status, body, _ = self.call("POST", "/api/bookmarks", {"url": url})
+            self.assertEqual(status, 400, url)
+            self.assertIn("error", body)
+        b = self.add()
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}", {"url": "javascript:alert(1)"})
+        self.assertEqual(status, 400)
+
+    def test_field_limits(self):
+        status, _, _ = self.call("POST", "/api/bookmarks",
+                                 {"url": "https://example.com", "title": "x" * (server.MAX_TITLE + 1)})
+        self.assertEqual(status, 400)
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com", "starred": "yes"})
+        self.assertEqual(status, 400)
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": ["https://example.com"]})
+        self.assertEqual(status, 400)
+
+    def test_search_filters_and_paging(self):
+        self.add(url="https://example.com/a", title="Python docs", tags="python,dev")
+        self.add(url="https://example.com/b", title="Cooking", tags="food", starred=True)
+        self.add(url="https://example.com/c", title="Pythonic tips", tags="py")
+        _, d, _ = self.call("GET", "/api/bookmarks?q=pyth")
+        self.assertEqual(d["total"], 2)
+        # Special characters must not break FTS5 (used to be a 500).
+        for q in ('"', "-", "a OR", "NEAR(", "*", "'; DROP TABLE bookmarks; --", "c++"):
+            status, d, _ = self.call("GET", "/api/bookmarks?q=" + quote(q))
+            self.assertEqual(status, 200, q)
+        # Exact tag match: 'py' must not match 'python'.
+        _, d, _ = self.call("GET", "/api/bookmarks?tag=py")
+        self.assertEqual([b["title"] for b in d["bookmarks"]], ["Pythonic tips"])
+        _, d, _ = self.call("GET", "/api/bookmarks?tag=%25")
+        self.assertEqual(d["total"], 0)
+        # Combined filters and filtered total.
+        _, d, _ = self.call("GET", "/api/bookmarks?q=python&tag=dev")
+        self.assertEqual(d["total"], 1)
+        _, d, _ = self.call("GET", "/api/bookmarks?starred=true")
+        self.assertEqual((d["total"], d["counts"]), (1, {"all": 3, "starred": 1}))
+        _, d, _ = self.call("GET", "/api/bookmarks?limit=2&page=2")
+        self.assertEqual((len(d["bookmarks"]), d["total"]), (1, 3))
+        _, d, _ = self.call("GET", "/api/bookmarks?limit=-1&page=-5")
+        self.assertEqual((d["limit"], d["page"]), (1, 1))
+        status, _, _ = self.call("GET", "/api/bookmarks?limit=abc")
+        self.assertEqual(status, 400)
+
+    def test_tags(self):
+        self.add(url="https://example.com/1", tags="a,B")
+        self.add(url="https://example.com/2", tags="b")
+        _, tags, _ = self.call("GET", "/api/tags")
+        self.assertEqual(tags, [{"name": "B", "count": 2}, {"name": "a", "count": 1}])
+
+
+class TestIcons(ServerTestCase):
+    def test_upload_get_remove(self):
+        b = self.add()
+        status, upd, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": PNG_URL})
+        self.assertEqual(status, 200, upd)
+        status, data, headers = self.call("GET", f"/api/icons/{upd['icon_id']}")
+        self.assertEqual((status, data, headers["Content-Type"]), (200, PNG, "image/png"))
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        status, _, _ = self.call("GET", f"/api/icons/{upd['icon_id']}", token=False)
+        self.assertEqual(status, 401)
+        # Same picture on a second bookmark is stored once.
+        b2 = self.add(url="https://example.org/")
+        _, upd2, _ = self.call("PUT", f"/api/bookmarks/{b2['id']}/icon", {"data": PNG_URL})
+        self.assertEqual(upd2["icon_id"], upd["icon_id"])
+        status, cleared, _ = self.call("DELETE", f"/api/bookmarks/{b['id']}/icon")
+        self.assertIsNone(cleared["icon_id"])
+        self.call("DELETE", f"/api/bookmarks/{b2['id']}")
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM icons").fetchone()[0], 0)
+
+    def test_svg_allowed(self):
+        b = self.add()
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'
+        url = "data:image/svg+xml;base64," + base64.b64encode(svg).decode()
+        status, upd, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": url})
+        self.assertEqual(status, 200)
+        _, _, headers = self.call("GET", f"/api/icons/{upd['icon_id']}")
+        self.assertEqual(headers["Content-Type"], "image/svg+xml")
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+
+    def test_rejects_non_images(self):
+        b = self.add()
+        html = "data:image/png;base64," + base64.b64encode(b"<html><script>x</script>").decode()
+        big = "data:image/png;base64," + base64.b64encode(PNG + b"\0" * server.MAX_ICON_BYTES).decode()
+        for payload, code in ((html, 415), (big, 413), ("not base64 !!", 400),
+                              ("data:image/png,plain", 400), (123, 400)):
+            status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": payload})
+            self.assertEqual(status, code, str(payload)[:40])
+        status, _, _ = self.call("PUT", "/api/bookmarks/999/icon", {"data": PNG_URL})
+        self.assertEqual(status, 404)
+
+
+NETSCAPE = """<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+<DL><p>
+<DT><H3>Folder</H3>
+<DL><p>
+<DT><A HREF="https://example.com/one" ADD_DATE="1600000000" ICON="{icon}" TAGS="a,b">One &amp; only</A>
+<DT><A HREF="https://example.com/one" ADD_DATE="1600000001">Duplicate</A>
+<DT><A HREF="javascript:alert(1)">Bookmarklet</A>
+<DT><A HREF="place:sort=8">Firefox query</A>
+<DT><A HREF="https://example.com/two">Two</A>
+</DL><p>
+</DL><p>
+""".format(icon=PNG_URL)
+
+
+class TestImportExport(ServerTestCase):
+    def test_html_import(self):
+        status, d, _ = self.call("POST", "/api/import", {"content": NETSCAPE})
+        self.assertEqual(status, 200, d)
+        self.assertEqual(d, {"imported": 2, "total_found": 5, "duplicates": 1, "skipped": 2})
+        _, lst, _ = self.call("GET", "/api/bookmarks")
+        one = next(b for b in lst["bookmarks"] if b["url"].endswith("/one"))
+        self.assertEqual(one["title"], "One & only")
+        self.assertEqual(one["tags"], "a,b")
+        self.assertEqual(one["created_at"], 1600000000)
+        self.assertIsNotNone(one["icon_id"])
+        # Importing again adds nothing.
+        _, d, _ = self.call("POST", "/api/import", {"content": NETSCAPE})
+        self.assertEqual(d["imported"], 0)
+
+    def test_export_roundtrip(self):
+        b = self.add(url="https://example.com/x", title="X", tags="t", description="d", starred=True)
+        self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": PNG_URL})
+        status, data, headers = self.call("GET", "/api/export")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        self.assertEqual(data["bookmarks"][0]["icon"], PNG_URL)
+        self.call("DELETE", f"/api/bookmarks/{b['id']}")
+        _, d, _ = self.call("POST", "/api/import", {"content": json.dumps(data)})
+        self.assertEqual(d["imported"], 1)
+        _, lst, _ = self.call("GET", "/api/bookmarks")
+        got = lst["bookmarks"][0]
+        for key in ("url", "title", "tags", "description", "starred", "created_at"):
+            self.assertEqual(got[key], b[key], key)
+        self.assertIsNotNone(got["icon_id"])
+        # Version 1 export (plain list) is accepted too.
+        _, d, _ = self.call("POST", "/api/import",
+                            {"content": json.dumps([{"url": "https://example.com/old", "title": "Old"}])})
+        self.assertEqual(d["imported"], 1)
+
+    def test_bad_import(self):
+        for content in ("{not json", '{"bookmarks": 5}', 7):
+            status, _, _ = self.call("POST", "/api/import", {"content": content})
+            self.assertEqual(status, 400, content)
+
+
+class TestMigration(unittest.TestCase):
+    def test_version1_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "marksman.db")
+            conn = sqlite3.connect(path)
+            conn.executescript("""
+                CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                  title TEXT NOT NULL DEFAULT '', description TEXT DEFAULT '', tags TEXT DEFAULT '',
+                  favicon TEXT DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                  starred INTEGER DEFAULT 0);
+            """)
+            conn.execute("INSERT INTO bookmarks (url, title, tags, favicon, created_at, updated_at) "
+                         "VALUES ('https://example.com', 'E', 'a, b ,a', "
+                         "'https://www.google.com/s2/favicons?domain=x', 1, 1)")
+            conn.commit()
+            conn.close()
+            store = server.Store(path)
+            listed = store.list("", "b", False, 1, 50)
+            self.assertEqual(listed["total"], 1)
+            self.assertEqual(listed["bookmarks"][0]["tags"], "a,b")
+            conn = sqlite3.connect(path)
+            self.assertEqual(conn.execute("SELECT favicon FROM bookmarks").fetchone()[0], "")
+            conn.close()
+
+
+class TestNoThirdParty(unittest.TestCase):
+    """No Google, no CDN, no inline code in the UI."""
+
+    def test_no_external_hosts(self):
+        for name in ("server.py", "static/index.html", "static/app.js", "static/style.css"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"(?i)google|gstatic|googleapis|cdn\.|unpkg|jsdelivr", name)
+
+    def test_no_inline_handlers_or_styles(self):
+        html = (ROOT / "static/index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(html, r"(?i)\son[a-z]+\s*=")
+        self.assertNotRegex(html, r"(?i)\sstyle\s*=")
+        self.assertNotRegex(html, r"(?i)<script>(?!</script>)")
+        self.assertNotRegex(html, r"(?i)<style")
+
+    def test_ui_never_uses_inner_html(self):
+        js = (ROOT / "static/app.js").read_text(encoding="utf-8")
+        self.assertNotRegex(js, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(")
+
+    def test_standard_library_only(self):
+        import ast
+        import sys
+        stdlib = getattr(sys, "stdlib_module_names", None)
+        if stdlib is None:
+            self.skipTest("Python < 3.10")
+        tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module]
+            for n in names:
+                top = n.split(".")[0]
+                self.assertTrue(top in stdlib or top == "__future__", n)
+
+
+class TestHelpers(unittest.TestCase):
+    def test_fts_query_quotes(self):
+        self.assertEqual(server.fts_query('a "b'), '"a"* """b"*')
+
+    def test_timestamp(self):
+        self.assertEqual(server.timestamp("1600000000", 5), 1600000000)
+        self.assertEqual(server.timestamp(1600000000000, 5), 1600000000)
+        self.assertEqual(server.timestamp(1600000000000000, 5), 1600000000)
+        self.assertEqual(server.timestamp("x", 5), 5)
+        self.assertEqual(server.timestamp(-1, 5), 5)
+
+    def test_host_name(self):
+        self.assertEqual(server.host_name("[::1]:6600"), "::1")
+        self.assertEqual(server.host_name("LocalHost:1"), "localhost")
+
+    def test_token_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t")
+            t1 = server.load_or_create_token(path)
+            self.assertGreaterEqual(len(t1), 16)
+            self.assertEqual(server.load_or_create_token(path), t1)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
