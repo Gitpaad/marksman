@@ -50,6 +50,8 @@ ORDNER = "updates"
 WARNGROESSE = 1_000_000
 _ZEILE = 76
 _VERSION = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.M)
+#: Version 1.x stand nur im Aufruf FastAPI(..., version="1.0.0").
+_VERSION_ALT = re.compile(r'\bversion="([^"]+)"')
 _NAME = re.compile(r"^update_(\d{4})\.py$")
 
 
@@ -100,7 +102,7 @@ def _version(repo: Path, commit: str) -> str:
         quelle = _git(repo, "show", f"{commit}:server.py").decode("utf-8")
     except Fehler:
         return "?"
-    treffer = _VERSION.search(quelle)
+    treffer = _VERSION.search(quelle) or _VERSION_ALT.search(quelle)
     return treffer.group(1) if treffer else "?"
 
 
@@ -383,7 +385,8 @@ def _version(ziel):
         text = (ziel / "server.py").read_text(encoding="utf-8")
     except OSError:
         return "?"
-    treffer = re.search(r'^__version__\\s*=\\s*"([^"]+)"', text, re.M)
+    treffer = (re.search(r'^__version__\\s*=\\s*"([^"]+)"', text, re.M)
+               or re.search(r'\\bversion="([^"]+)"', text))
     return treffer.group(1) if treffer else "?"
 
 
