@@ -53,6 +53,8 @@ MAX_TAGS = 30
 MAX_QUERY = 200
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
+DEFAULT_NAME = "Marksman"
+MAX_NAME = 60
 
 ALLOWED_SCHEMES = ("http", "https", "ftp", "mailto")
 TOKEN_HEADER = "X-Marksman-Token"
@@ -107,6 +109,10 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 CREATE INDEX IF NOT EXISTS idx_bookmarks_tags ON bookmarks(tags);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_starred ON bookmarks(starred);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_url ON bookmarks(url);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS icons (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sha256 TEXT NOT NULL UNIQUE,
@@ -283,6 +289,36 @@ class Store:
             conn.commit()
         finally:
             conn.close()
+
+    # -- settings -----------------------------------------------------------
+
+    def name(self) -> str:
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'name'").fetchone()
+        finally:
+            conn.close()
+        return row["value"] if row else DEFAULT_NAME
+
+    def set_name(self, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "'name' must be text.")
+        name = " ".join(value.split())           # trim, no line breaks or tabs
+        if any(ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0 for c in name):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "The name contains control characters.")
+        if len(name) > MAX_NAME:
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"The name is longer than {MAX_NAME} characters.")
+        conn = self.connect()
+        try:
+            if name:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('name', ?)",
+                             (name,))
+            else:                                 # empty: back to the default name
+                conn.execute("DELETE FROM settings WHERE key = 'name'")
+            conn.commit()
+        finally:
+            conn.close()
+        return self.name()
 
     def tags(self) -> List[Dict[str, Any]]:
         conn = self.connect()
@@ -975,7 +1011,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/info" and method == "GET":
             self._send_json({"version": __version__, "search": "fts5" if store.has_fts else "like",
                              "admin_enabled": self.server.admin.enabled,
-                             "can_edit": self._is_admin()})
+                             "can_edit": self._is_admin(), "name": store.name()})
+            return
+        if path == "/api/settings" and method == "PUT":
+            self._require_admin()
+            body = self._read_json()
+            if "name" not in body:
+                raise ApiError(HTTPStatus.BAD_REQUEST, "Nothing to change ('name').")
+            self._send_json({"name": store.set_name(body["name"])})
             return
         if path == "/api/admin/login" and method == "POST":
             session = self.server.admin.login(self._read_json().get("password"),

@@ -65,7 +65,9 @@ English.
   (tests `tests/test_update_script.py`)
 - Why it is the way it is: `docs/decisions.md`
 - Server, API, schema, security checks: `server.py`
-- UI: `static/index.html`, `static/app.js`, `static/style.css`
+- UI: `static/index.html`, `static/app.js`, `static/style.css` (tile view
+  default, list view per browser; name of the tool from `/api/info`, changed
+  via `PUT /api/settings`)
 - Tests: `python3 -m unittest discover -s tests -t .`
   (`tests/test_server.py` starts the server with a temporary database)
 - CI: `.github/workflows/tests.yml` (Python 3.9 and current)

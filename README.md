@@ -5,6 +5,8 @@ Python standard library only — no dependencies, no third-party requests.
 
 ## Features
 
+- 🔲 Tile view (default): every bookmark is a big button with icon and title;
+  switch to the list view with ☰ (remembered per browser)
 - 📂 Organize bookmarks with tags (exact tag filter, combinable with search and ⭐)
 - 🔍 Full-text search across titles, URLs, descriptions, tags (SQLite FTS5, prefix match)
 - 🖼 Icons without Google: kept from browser imports, uploadable per bookmark
@@ -16,6 +18,7 @@ Python standard library only — no dependencies, no third-party requests.
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
 - 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
+- ⚙️ The admin can rename the tool (header and browser tab)
 
 ## Quick Start
 
@@ -63,7 +66,8 @@ Status and log: `systemctl --user status marksman`,
 
 With an admin password set, everyone with access can view, search and export,
 but only the admin can add, edit, star and delete bookmarks, upload icons and
-import. The admin logs in with the button **🔒 Admin** in the web page; the
+import, and rename the tool (⚙️ → "Name of the tool"; empty restores
+"Marksman"). The admin logs in with the button **🔒 Admin** in the web page; the
 login lasts 12 hours and ends when the browser tab is closed. After 5 wrong
 passwords from one address, login is blocked for 5 minutes.
 

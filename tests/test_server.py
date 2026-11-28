@@ -483,10 +483,35 @@ class TestAdmin(ServerTestCase):
             self.assertEqual(status, 400, body)
 
 
+    def test_only_admin_renames(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["name"], "Marksman")
+        status, _, _ = self.call("PUT", "/api/settings", {"name": "Team Links"})
+        self.assertEqual(status, 403)
+        _, body, _ = self.login()
+        admin = {"X-Marksman-Admin": body["session"]}
+        status, r, _ = self.call("PUT", "/api/settings", {"name": "  Team \t Links  "}, headers=admin)
+        self.assertEqual((status, r), (200, {"name": "Team Links"}))
+        _, info, _ = self.call("GET", "/api/info")          # viewers see the new name
+        self.assertEqual(info["name"], "Team Links")
+        self.assertEqual(server.Store(self.db).name(), "Team Links")   # stored in the database
+        for bad in (5, None, "x" * (server.MAX_NAME + 1), "a\x00b", "a\x9bb"):
+            status, _, _ = self.call("PUT", "/api/settings", {"name": bad}, headers=admin)
+            self.assertEqual(status, 400, repr(bad))
+        status, _, _ = self.call("PUT", "/api/settings", {}, headers=admin)
+        self.assertEqual(status, 400)
+        status, r, _ = self.call("PUT", "/api/settings", {"name": "   "}, headers=admin)
+        self.assertEqual(r["name"], "Marksman")             # empty: default again
+        status, r, _ = self.call("PUT", "/api/settings", {"name": "<b>Ünïcode ✓</b>"}, headers=admin)
+        self.assertEqual(r["name"], "<b>Ünïcode ✓</b>")     # stored as text; the UI uses textContent
+
+
 class TestAdminOff(ServerTestCase):
     def test_everyone_edits_without_admin_password(self):
         _, info, _ = self.call("GET", "/api/info")
         self.assertEqual((info["admin_enabled"], info["can_edit"]), (False, True))
+        status, r, _ = self.call("PUT", "/api/settings", {"name": "Mine"})
+        self.assertEqual((status, r["name"]), (200, "Mine"))
         status, _, _ = self.call("POST", "/api/admin/login", {"password": "whatever-whatever"})
         self.assertEqual(status, 404)
 

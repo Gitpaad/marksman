@@ -87,3 +87,15 @@ Every PR ships `updates/update_NNNN.py`: one ASCII file with all changes,
 checksums before and after, backup and undo. It reaches machines without Git
 or file transfer by copy and paste. `updates/` itself is not part of an
 update.
+
+## Tile view and name
+
+The default view shows every bookmark as a big button (icon, title below),
+like a start page; the list view with URL, description and tags stays one
+click away (☰). The choice is a per-browser convenience in `localStorage`,
+not a server setting.
+
+The name of the tool is a server setting (table `settings`, key `name`) that
+the admin changes in the web page; everyone sees it. It is plain text (at most
+60 characters, no control characters) and reaches the page only via
+`textContent`.

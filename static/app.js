@@ -6,6 +6,8 @@
     const TOKEN_KEY = 'marksman-token';
     const ADMIN_KEY = 'marksman-admin';   // admin session: sessionStorage, ends with the tab
     const THEME_KEY = 'theme';
+    const VIEW_KEY = 'view';             // 'tiles' (default) or 'list', per browser
+    const DEFAULT_NAME = 'Marksman';
     const PAGE_SIZE = 50;
     const MAX_ICON = 256 * 1024;
     const SAFE_SCHEMES = ['http:', 'https:', 'ftp:', 'mailto:'];
@@ -122,16 +124,16 @@
         }
         return iconCache.get(id);
     }
-    function iconElement(b) {
-        const fallback = letterIcon(b, 'bm-favicon');
+    function iconElement(b, cls = 'bm-favicon') {
+        const fallback = letterIcon(b, cls);
         if (!b.icon_id) return fallback;
         iconUrl(b.icon_id).then((src) => {
             if (!src || !fallback.isConnected) return;
             const img = document.createElement('img');
-            img.className = 'bm-favicon';
+            img.className = cls;
             img.alt = '';
             img.src = src;
-            img.addEventListener('error', () => img.replaceWith(letterIcon(b, 'bm-favicon')));
+            img.addEventListener('error', () => img.replaceWith(letterIcon(b, cls)));
             fallback.replaceWith(img);
         });
         return fallback;
@@ -155,7 +157,52 @@
         return b;
     }
 
+    // ---- view: tiles (default) or list --------------------------------------
+    let view = store(VIEW_KEY) === 'list' ? 'list' : 'tiles';
+
+    function applyView() {
+        $('bmList').classList.toggle('tiles', view === 'tiles');
+        $('viewBtn').textContent = view === 'tiles' ? '☰' : '▦';
+        $('viewBtn').title = view === 'tiles' ? 'Show as list' : 'Show as tiles';
+        $('viewBtn').setAttribute('aria-label', $('viewBtn').title);
+    }
+    function toggleView() {
+        view = view === 'tiles' ? 'list' : 'tiles';
+        store(VIEW_KEY, view);
+        applyView();
+        load(false);
+    }
+
+    function editActions(b, cls) {
+        const actions = el('div', cls);
+        if (role.canEdit) {
+            actions.appendChild(button('star-btn' + (b.starred ? ' starred' : ''), b.starred ? '⭐' : '☆',
+                b.starred ? 'Unstar' : 'Star', () => toggleStar(b)));
+            actions.appendChild(button('btn btn-sm btn-ghost', '✏️', 'Edit', () => editBookmark(b.id)));
+            actions.appendChild(button('btn btn-sm btn-danger', '🗑', 'Delete', () => deleteBookmark(b)));
+        } else if (b.starred) {
+            const star = el('span', 'star-btn starred', '⭐');
+            star.title = 'Starred';
+            actions.appendChild(star);
+        }
+        return actions;
+    }
+
+    function tile(b) {
+        const wrap = el('div', 'tile-wrap');
+        const href = safeHref(b.url);
+        const t = el(href ? 'a' : 'div', 'tile');
+        if (href) { t.href = href; t.target = '_blank'; t.rel = 'noopener noreferrer'; }
+        t.title = b.title && b.title !== b.url ? b.title + '\n' + b.url : b.url;
+        t.appendChild(iconElement(b, 'tile-icon'));
+        t.appendChild(el('span', 'tile-title', b.title || hostOf(b.url)));
+        wrap.appendChild(t);
+        wrap.appendChild(editActions(b, 'tile-actions'));
+        return wrap;
+    }
+
     function card(b) {
+        if (view === 'tiles') return tile(b);
         const c = el('div', 'bm-card');
         c.appendChild(iconElement(b));
         const info = el('div', 'bm-info');
@@ -173,18 +220,7 @@
             info.appendChild(tags);
         }
         c.appendChild(info);
-        const actions = el('div', 'bm-actions');
-        if (role.canEdit) {
-            actions.appendChild(button('star-btn' + (b.starred ? ' starred' : ''), b.starred ? '⭐' : '☆',
-                b.starred ? 'Unstar' : 'Star', () => toggleStar(b)));
-            actions.appendChild(button('btn btn-sm btn-ghost', '✏️', 'Edit', () => editBookmark(b.id)));
-            actions.appendChild(button('btn btn-sm btn-danger', '🗑', 'Delete', () => deleteBookmark(b)));
-        } else if (b.starred) {
-            const star = el('span', 'star-btn starred', '⭐');
-            star.title = 'Starred';
-            actions.appendChild(star);
-        }
-        c.appendChild(actions);
+        c.appendChild(editActions(b, 'bm-actions'));
         return c;
     }
 
@@ -258,7 +294,33 @@
     // ---- modals -------------------------------------------------------------
     function openModal(id) { $(id).classList.add('active'); }
     function closeModal(id) { $(id).classList.remove('active'); }
-    function closeAll() { ['editModal', 'importModal', 'adminModal'].forEach(closeModal); }
+    function closeAll() { ['editModal', 'importModal', 'adminModal', 'settingsModal'].forEach(closeModal); }
+
+    // ---- name of the tool (set by the admin) --------------------------------
+    function applyName(name) {
+        name = name || DEFAULT_NAME;
+        $('logoText').textContent = name;
+        document.title = name + ' — Bookmarks';
+    }
+
+    function showSettings() {
+        $('settingsName').value = $('logoText').textContent;
+        $('settingsError').textContent = '';
+        openModal('settingsModal');
+        $('settingsName').focus();
+    }
+
+    async function saveSettings(ev) {
+        ev.preventDefault();
+        try {
+            const r = await api('/api/settings', { method: 'PUT', json: { name: $('settingsName').value } });
+            applyName(r.name);
+        } catch (e) {
+            $('settingsError').textContent = e.message;
+            return;
+        }
+        closeModal('settingsModal');
+    }
 
     // ---- admin mode ---------------------------------------------------------
     function setRole(r) {
@@ -269,6 +331,9 @@
         $('adminBtn').classList.toggle('hidden', !role.adminEnabled);
         $('adminBtn').textContent = role.canEdit ? '🔓 Logout' : '🔒 Admin';
         $('adminBtn').title = role.canEdit ? 'Log out as admin' : 'Admin login';
+        // Settings (name of the tool) for whoever may edit: the admin, or everyone
+        // when no admin password is set (same rule as on the server).
+        $('settingsBtn').classList.toggle('hidden', !role.canEdit);
         if (!role.canEdit) closeModal('editModal');
         if (!role.canEdit) closeModal('importModal');
         return changed;
@@ -277,6 +342,7 @@
     async function loadInfo() {
         try {
             const info = await api('/api/info');
+            applyName(info.name);
             if (info.admin_enabled && !info.can_edit) session(null);
             return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
         } catch (e) { fail(e); return false; }
@@ -490,6 +556,12 @@
         $('adminBtn').addEventListener('click', adminButton);
         $('adminForm').addEventListener('submit', adminLogin);
         $('adminCancel').addEventListener('click', () => closeModal('adminModal'));
+        $('viewBtn').addEventListener('click', toggleView);
+        $('settingsBtn').addEventListener('click', showSettings);
+        $('settingsForm').addEventListener('submit', saveSettings);
+        $('settingsCancel').addEventListener('click', () => closeModal('settingsModal'));
+        $('settingsReset').addEventListener('click', () => { $('settingsName').value = ''; });
+        applyView();
         $('navAll').addEventListener('click', filterAll);
         $('navStarred').addEventListener('click', filterStarred);
         $('moreBtn').addEventListener('click', () => load(true));
@@ -511,7 +583,7 @@
             loadInfo().then(refresh);
         });
 
-        ['editModal', 'importModal', 'adminModal'].forEach((id) => {
+        ['editModal', 'importModal', 'adminModal', 'settingsModal'].forEach((id) => {
             $(id).addEventListener('mousedown', (ev) => { if (ev.target === ev.currentTarget) closeModal(id); });
         });
         document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeAll(); });
