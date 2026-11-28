@@ -6,7 +6,11 @@ import base64
 import http.client
 import json
 import os
+import shutil
+import socket
 import sqlite3
+import ssl
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -360,6 +364,35 @@ class TestNoThirdParty(unittest.TestCase):
             for n in names:
                 top = n.split(".")[0]
                 self.assertTrue(top in stdlib or top == "__future__", n)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl fehlt")
+class TestTLS(unittest.TestCase):
+    def test_https_with_hsts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=localhost", "-keyout", key, "-out", cert],
+                           check=True, capture_output=True)
+            httpd = server.MarksmanServer(("127.0.0.1", 0), server.Store(os.path.join(tmp, "m.db")),
+                                          TOKEN, cert=cert, key=key)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                # A client that never finishes the handshake must not block others.
+                stuck = socket.create_connection(httpd.server_address)
+                ctx = ssl.create_default_context(cafile=cert)
+                ctx.check_hostname = False
+                conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_address[1],
+                                                   context=ctx, timeout=5)
+                conn.request("GET", "/api/health")
+                r = conn.getresponse()
+                self.assertEqual(json.loads(r.read())["status"], "ready")
+                self.assertIn("max-age", r.getheader("Strict-Transport-Security", ""))
+                conn.close()
+                stuck.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 class TestHelpers(unittest.TestCase):

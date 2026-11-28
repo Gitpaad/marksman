@@ -5,3 +5,7 @@ data
 *.token
 tests
 __pycache__
+tools
+updates
+.update-sicherung
+*.sh

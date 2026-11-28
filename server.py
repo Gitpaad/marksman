@@ -20,7 +20,9 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
+import ssl
 import sys
 import time
 from html.parser import HTMLParser
@@ -670,11 +672,31 @@ class MarksmanServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: Tuple[str, int], store: Store, token: Optional[str],
-                 hostnames: Iterable[str] = ()) -> None:
+                 hostnames: Iterable[str] = (), cert: Optional[str] = None,
+                 key: Optional[str] = None) -> None:
         self.store = store
         self.token = token
         self.hostnames = frozenset(h.strip().lower() for h in hostnames if h.strip())
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
+        self.tls = bool(cert)
+        if cert:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(cert, key or None)
+            # Handshake in the request thread (Handler.setup), not in accept():
+            # a slow client must not block the server.
+            self.socket = ctx.wrap_socket(self.socket, server_side=True,
+                                          do_handshake_on_connect=False)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Broken connections and failed TLS handshakes: one line, no traceback.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (OSError, ssl.SSLError)):
+            logger.info("%s connection error: %s", client_address[0], exc.__class__.__name__)
+        else:
+            logger.exception("Request failed")
 
 
 ROUTE_BOOKMARK = re.compile(r"^/api/bookmarks/(\d{1,12})$")
@@ -687,6 +709,11 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "Marksman"
     sys_version = ""
     timeout = 30            # seconds per socket operation (slow clients)
+
+    def setup(self) -> None:
+        super().setup()
+        if isinstance(self.connection, ssl.SSLSocket):
+            self.connection.do_handshake()
 
     # -- origin checks --------------------------------------------------------
 
@@ -749,6 +776,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not path.startswith("/api/"):
                 raise ApiError(HTTPStatus.NOT_FOUND, "Not found.")
+            if path == "/api/health" and method == "GET":
+                # Without token: service scripts check readiness (no data here).
+                self._send_json({"status": "ready", "app": "marksman", "version": __version__})
+                return
             if method != "GET":
                 if not self._origin_allowed():
                     raise ApiError(HTTPStatus.FORBIDDEN, "Request from foreign origin rejected.")
@@ -887,6 +918,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if getattr(self.server, "tls", False):
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header("Content-Security-Policy", extra_csp or CSP)
         self.send_header("Connection", "close")
         self.close_connection = True
@@ -970,7 +1003,14 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    default=[h for h in env("MARKSMAN_HOSTNAMES", "").split(",") if h.strip()],
                    help="allowed Host name when not bound to localhost; repeatable "
                         "(env MARKSMAN_HOSTNAMES, comma separated)")
-    return p.parse_args(argv)
+    p.add_argument("--cert", default=env("MARKSMAN_CERT"),
+                   help="TLS certificate (PEM) for HTTPS (env MARKSMAN_CERT)")
+    p.add_argument("--key", default=env("MARKSMAN_KEY"),
+                   help="private key for --cert, if not in the same file (env MARKSMAN_KEY)")
+    args = p.parse_args(argv)
+    if args.key and not args.cert:
+        p.error("--key needs --cert")
+    return args
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -983,11 +1023,16 @@ def main(argv: Optional[List[str]] = None) -> None:
         token = args.token
     else:
         token = load_or_create_token(os.path.join(os.path.dirname(store.path), "marksman.token"))
-    server = MarksmanServer((args.host, args.port), store, token, args.hostname)
+    try:
+        server = MarksmanServer((args.host, args.port), store, token, args.hostname,
+                                args.cert, args.key)
+    except (OSError, ssl.SSLError) as e:
+        print(f"Cannot start on {args.host}:{args.port}: {e}", file=sys.stderr)
+        sys.exit(2)
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     if ":" in shown:
         shown = f"[{shown}]"
-    url = f"http://{shown}:{args.port}/"
+    url = f"{'https' if server.tls else 'http'}://{shown}:{args.port}/"
     print(f"Marksman {__version__} on {args.host}:{args.port}, database {store.path}", flush=True)
     if token:
         print(f"Open: {url}#token={token}", flush=True)

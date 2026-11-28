@@ -21,19 +21,51 @@ Python standard library only — no dependencies, no third-party requests.
 Requires Python 3.9 or newer. Nothing to install.
 
 ```bash
-python3 server.py
+./start-web.sh
 ```
 
-The server prints the address including the access token:
+Starts Marksman in the foreground and opens the browser with the access token
+(`#token=…` in the address; the browser keeps it). The token is generated on
+first start and stored in `marksman.token` next to the database (`0600`).
+Stop with Ctrl+C. Port and database: `MARKSMAN_PORT`, `MARKSMAN_DB`.
 
+Without the script: `python3 server.py` prints the same address.
+
+## Service (systemd, Linux)
+
+Runs as a systemd user service: keeps running after logout and starts again
+after a reboot (linger).
+
+```bash
+./dienst-einrichten.sh     # asks for the access token (empty: generate one)
+./dienst-stoppen.sh        # stop; --entfernen also removes service and token file
 ```
-Open: http://127.0.0.1:6600/#token=…
+
+Run both as the user the service should run as, not as root. Options
+(`./dienst-einrichten.sh --hilfe`): `--host`, `--port`, `--hostname`,
+`--datenbank`, `--zertifikat`/`--schluessel` (HTTPS), `--token-datei`.
+A second call keeps the previous settings and token. The token is never passed
+as an argument; it lives in `~/.config/marksman/dienst.env` (`0600`).
+
+Status and log: `systemctl --user status marksman`,
+`journalctl --user -u marksman -f`.
+
+## Updates (one file)
+
+Every change ships an update script `updates/update_NNNN.py` — a single text
+file with all changes. Copy it to the machine (or paste it), then in the
+Marksman folder:
+
+```bash
+python3 update_NNNN.py --pruefen    # check only
+python3 update_NNNN.py              # apply (with backup, --zurueck to undo)
+systemctl --user restart marksman   # if the service runs
 ```
 
-Open that address once; the browser keeps the token. The token is generated on
-first start and stored in `marksman.token` next to the database.
+Needs neither Git nor network. The database is not touched. Details:
+`updates/LIESMICH.md`.
 
-### Options
+## Server options
 
 | Option | Environment | Default |
 | --- | --- | --- |
@@ -43,9 +75,10 @@ first start and stored in `marksman.token` next to the database.
 | `--token` | `MARKSMAN_TOKEN` | generated, stored in `marksman.token` |
 | `--no-token` | `MARKSMAN_NO_TOKEN=1` | off — only behind a reverse proxy with its own login |
 | `--hostname` | `MARKSMAN_HOSTNAMES` (comma separated) | any name when not bound to localhost |
+| `--cert`, `--key` | `MARKSMAN_CERT`, `MARKSMAN_KEY` | off — HTTPS with your own certificate (PEM) |
 
-When Marksman is reachable from the network, put a reverse proxy with HTTPS in
-front of it and set `--hostname` to the public name.
+When Marksman is reachable from the network, use HTTPS (`--cert`/`--key` or a
+reverse proxy) and set `--hostname` to the public name.
 
 ## Docker
 

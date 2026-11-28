@@ -36,11 +36,26 @@ Hinweise auf andere (private) Projekte. Beispiele nutzen `example.com`.
 - Jede Eingabe hat eine Obergrenze (Anfragegrösse, Feldlängen, `limit`).
   SQL nur mit Platzhaltern; Suchbegriffe für FTS5 werden gequotet.
 - Bestehende Datenbanken bleiben lesbar: Schemaänderungen als Migration in
-  `init_db` (Spalte prüfen, dann `ALTER TABLE`), nie Daten verwerfen.
+  `Store._migrate` (Spalte prüfen, dann `ALTER TABLE`), nie Daten verwerfen.
+- Start und Betrieb über die Skripte im Wurzelverzeichnis: `start-web.sh`
+  (Vordergrund, öffnet den Browser), `dienst-einrichten.sh` /
+  `dienst-stoppen.sh` (systemd-User-Dienst mit Linger). Das Token nie als
+  Argument (Prozessliste), nur über Umgebung bzw. die Datei
+  `~/.config/marksman/dienst.env` (`0600`); die Startmeldung mit Token nicht
+  ins Journal (`StandardOutput=null`).
+- Jeder PR bringt ein Update-Skript mit (eine Datei, Kopieren und Einfügen
+  statt Git): nach dem letzten Commit `git fetch origin main` und
+  `python3 tools/update_skript.py`, dann `updates/update_NNNN.py` committen;
+  nach weiteren Commits neu erzeugen (gleiche Nummer). Die CI prüft es
+  (`--pruefen`). Siehe `updates/LIESMICH.md`.
 
 ## Wo die Wahrheit steht
 
-- Bedienung, Start, Docker: `README.md`
+- Bedienung, Start, Dienst, Docker: `README.md`
+- Start- und Dienstskripte: `start-web.sh`, `dienst-einrichten.sh`,
+  `dienst-stoppen.sh` (Tests `tests/test_skripte.py`)
+- Update-Skripte: Werkzeug `tools/update_skript.py`, Skripte und Bedienung
+  `updates/` (Tests `tests/test_update_skript.py`)
 - Warum es so ist: `docs/entscheidungen.md`
 - Server, API, Schema, Sicherheitsprüfungen: `server.py`
 - Oberfläche: `static/index.html`, `static/app.js`, `static/style.css`
@@ -61,7 +76,8 @@ Stelle braucht.
   Frage, die eine Suche beantwortet.
 - Nur die betroffenen Tests ausführen, ohne `-v`. Bei einem Fehler nur
   Testname und Meldung lesen.
-- Shell-Ausgaben begrenzen. Datenbanken und Exporte nicht in den Kontext.
+- Shell-Ausgaben begrenzen. Datenbanken, Exporte und `updates/update_*.py`
+  (Base64-Inhalt) nicht in den Kontext.
 - Antworten kurz: geänderte Stelle und Ergebnis. Eine Datei nicht neu
   schreiben, um eine lokale Stelle zu ändern.
 
