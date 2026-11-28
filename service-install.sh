@@ -288,8 +288,8 @@ if [[ -n "$ADMIN_FILE" ]]; then
     ADMIN_HASH="$(admin_hash "$(head -n 1 "$ADMIN_FILE" | tr -d '\r')")"
 elif [[ -t 0 ]]; then
     echo
-    echo "Admin password: only the admin may add, edit and delete bookmarks"
-    echo "(button 'Admin' in the web page). Everyone else can view and search."
+    echo "Admin mode: only the admin may add, edit and delete bookmarks (button"
+    echo "'Admin' in the web page). Everyone else can view and search."
     while true; do
         if [[ -n "$ADMIN_HASH" ]]; then
             echo "Enter the admin password (empty: keep the previous one)."

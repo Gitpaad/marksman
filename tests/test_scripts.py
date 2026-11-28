@@ -313,7 +313,7 @@ class TestServiceFlow(unittest.TestCase):
         os.close(slave)
         output = b""
         answered = False
-        answers = [(b"access token? [Y/n]", b"n\n"),
+        answers = [(b"access token? [Y/n]:", b"n\n"),
                    (b"Admin password:", b"short\n"),            # too short: asked again
                    (b"Admin password:", self.admin_password.encode() + b"\n"),
                    (b"Repeat admin password:", self.admin_password.encode() + b"\n")]
@@ -329,14 +329,14 @@ class TestServiceFlow(unittest.TestCase):
                 if not chunk:
                     break
                 output += chunk
-            if answers:
-                prompt, reply = answers[0]
-                position = output.find(prompt, seen)
-                if position >= 0:
-                    os.write(master, reply)
-                    seen = position + len(prompt)
-                    answers.pop(0)
-                    answered = not answers
+            # Answer only once the output ends with the prompt (the script waits
+            # for input), never ahead: typed-ahead text would be echoed.
+            if answers and output.rstrip(b" ").endswith(answers[0][0]) and len(output) > seen:
+                time.sleep(0.2)
+                os.write(master, answers[0][1])
+                seen = len(output)
+                answers.pop(0)
+                answered = not answers
             if process.poll() is not None and not ready:
                 break
         os.close(master)
