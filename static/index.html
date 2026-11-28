@@ -3,340 +3,126 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
     <title>Marksman — Bookmarks</title>
-    <style>
-        :root {
-            --bg: #0d1117; --card: #161b22; --border: #30363d;
-            --text: #c9d1d9; --dim: #8b949e;
-            --accent: #58a6ff; --green: #3fb950; --red: #f85149; --yellow: #d29922;
-            --input: #0d1117; --radius: 10px;
-        }
-        [data-theme="light"] {
-            --bg: #f6f8fa; --card: #fff; --border: #d0d7de;
-            --text: #24292f; --dim: #57606a; --input: #f6f8fa;
-        }
-        * { margin:0; padding:0; box-sizing:border-box; }
-        body { background:var(--bg); color:var(--text); font-family:-apple-system,'Inter',sans-serif; min-height:100vh; }
-
-        header {
-            position:fixed; top:0; left:0; right:0; height:56px; z-index:100;
-            background:var(--card); border-bottom:1px solid var(--border);
-            display:flex; align-items:center; padding:0 20px; gap:12px;
-        }
-        .logo { font-weight:900; font-size:20px; color:var(--accent); cursor:pointer; }
-        .search-box {
-            flex:1; max-width:400px; margin:0 16px;
-            background:var(--input); border:1px solid var(--border);
-            color:var(--text); padding:8px 14px; border-radius:20px; font-size:14px;
-        }
-        .search-box:focus { border-color:var(--accent); outline:none; }
-        .actions { display:flex; gap:8px; }
-        .btn {
-            background:var(--accent); color:#fff; border:none;
-            padding:8px 16px; border-radius:8px; font-size:13px; font-weight:700;
-            cursor:pointer; transition:0.2s;
-        }
-        .btn:hover { filter:brightness(1.15); }
-        .btn-ghost { background:var(--border); color:var(--text); }
-        .btn-danger { background:var(--red); }
-        .btn-sm { padding:5px 10px; font-size:11px; }
-
-        .sidebar {
-            position:fixed; left:0; top:56px; bottom:0; width:220px;
-            background:var(--card); border-right:1px solid var(--border);
-            padding:16px; overflow-y:auto;
-        }
-        .sidebar h3 { font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:1px; margin-bottom:12px; }
-        .tag-item {
-            display:flex; justify-content:space-between; align-items:center;
-            padding:6px 10px; border-radius:6px; cursor:pointer;
-            font-size:13px; margin-bottom:2px; transition:0.15s;
-        }
-        .tag-item:hover, .tag-item.active { background:var(--accent); color:#fff; }
-        .tag-count { font-size:11px; opacity:0.6; }
-        .nav-item {
-            padding:8px 10px; border-radius:6px; cursor:pointer;
-            font-size:14px; font-weight:600; margin-bottom:4px; transition:0.15s;
-        }
-        .nav-item:hover, .nav-item.active { background:var(--accent); color:#fff; }
-
-        main { margin-left:220px; padding:72px 24px 24px; }
-        .bm-list { display:flex; flex-direction:column; gap:8px; }
-        .bm-card {
-            background:var(--card); border:1px solid var(--border);
-            border-radius:var(--radius); padding:14px 18px;
-            display:flex; align-items:center; gap:14px;
-            transition:border-color 0.15s;
-        }
-        .bm-card:hover { border-color:var(--accent); }
-        .bm-favicon { width:24px; height:24px; border-radius:4px; flex-shrink:0; }
-        .bm-info { flex:1; min-width:0; }
-        .bm-title { font-weight:700; font-size:14px; cursor:pointer; }
-        .bm-title:hover { color:var(--accent); }
-        .bm-url { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-        .bm-tags { display:flex; gap:4px; margin-top:4px; flex-wrap:wrap; }
-        .bm-tag {
-            font-size:10px; padding:2px 7px; border-radius:10px;
-            background:var(--border); color:var(--dim); font-weight:600; cursor:pointer;
-        }
-        .bm-tag:hover { background:var(--accent); color:#fff; }
-        .bm-actions { display:flex; gap:6px; flex-shrink:0; }
-        .star-btn { background:none; border:none; font-size:18px; cursor:pointer; opacity:0.4; transition:0.15s; }
-        .star-btn.starred { opacity:1; }
-
-        /* Modal */
-        .modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:200; justify-content:center; align-items:center; }
-        .modal.active { display:flex; }
-        .modal-box {
-            background:var(--card); border:1px solid var(--border); border-radius:14px;
-            padding:28px; width:100%; max-width:500px;
-        }
-        .modal-box h2 { margin-bottom:20px; font-size:18px; }
-        .form-group { margin-bottom:14px; }
-        .form-group label { display:block; font-size:12px; font-weight:600; color:var(--dim); margin-bottom:4px; }
-        .form-group input, .form-group textarea {
-            width:100%; background:var(--input); border:1px solid var(--border);
-            color:var(--text); padding:10px; border-radius:6px; font-size:14px;
-        }
-        .form-group textarea { min-height:60px; resize:vertical; }
-        .form-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:20px; }
-
-        @media(max-width:768px) {
-            .sidebar { display:none; }
-            main { margin-left:0; }
-        }
-    </style>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
 </head>
-<body data-theme="dark">
+<body>
 
 <header>
-    <div class="logo" onclick="load()">🔖 Marksman</div>
-    <input class="search-box" id="searchInput" placeholder="Search bookmarks..." oninput="debounceSearch()">
+    <button class="logo" id="logo" type="button">🔖 <span class="logo-text" id="logoText">Marksman</span></button>
+    <input class="search-box" id="searchInput" type="search" placeholder="Search bookmarks..." autocomplete="off" aria-label="Search bookmarks">
     <div class="actions">
-        <button class="btn" onclick="showAddModal()">+ Add</button>
-        <button class="btn btn-ghost" onclick="showImportModal()">📥</button>
-        <button class="btn btn-ghost" onclick="toggleTheme()">🌓</button>
+        <button class="btn hidden" id="addBtn" type="button">+ Add</button>
+        <button class="btn btn-ghost hidden" id="importBtn" type="button" title="Import">📥</button>
+        <button class="btn btn-ghost" id="exportBtn" type="button" title="Export (JSON with icons)">📤</button>
+        <button class="btn btn-ghost" id="viewBtn" type="button" title="Show as list">☰</button>
+        <button class="btn btn-ghost" id="themeBtn" type="button" title="Toggle theme">🌓</button>
+        <button class="btn btn-ghost hidden" id="settingsBtn" type="button" title="Settings">⚙️</button>
+        <button class="btn btn-ghost hidden" id="adminBtn" type="button" title="Admin login">🔒 Admin</button>
     </div>
 </header>
 
-<div class="sidebar">
-    <div class="nav-item active" id="navAll" onclick="filterAll()">📚 All</div>
-    <div class="nav-item" id="navStarred" onclick="filterStarred()">⭐ Starred</div>
-    <h3 style="margin-top:20px">Tags</h3>
+<nav class="sidebar">
+    <button class="nav-item active" id="navAll" type="button">📚 All <span class="tag-count" id="countAll"></span></button>
+    <button class="nav-item" id="navStarred" type="button">⭐ Starred <span class="tag-count" id="countStarred"></span></button>
+    <h3>Tags</h3>
     <div id="tagList"></div>
-</div>
+</nav>
 
 <main>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
     <div class="bm-list" id="bmList"></div>
-    <div id="emptyState" style="display:none;text-align:center;padding:60px;opacity:0.4">
-        <div style="font-size:48px;margin-bottom:16px">🔖</div>
-        <div>No bookmarks yet. Add one!</div>
+    <div class="empty hidden" id="emptyState">
+        <div class="empty-icon">🔖</div>
+        <div id="emptyText">No bookmarks yet. Add one!</div>
     </div>
+    <div class="more hidden" id="moreBox"><button class="btn btn-ghost" id="moreBtn" type="button">Load more</button></div>
 </main>
 
-<!-- Add/Edit Modal -->
-<div class="modal" id="editModal" onclick="if(event.target===this)closeModal()">
-    <div class="modal-box">
+<!-- Add/Edit -->
+<div class="modal" id="editModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <form class="modal-box" id="editForm" novalidate>
         <h2 id="modalTitle">Add Bookmark</h2>
         <input type="hidden" id="editId">
-        <div class="form-group"><label>URL</label><input id="editUrl" placeholder="https://..."></div>
-        <div class="form-group"><label>Title</label><input id="editTitle" placeholder="Bookmark title"></div>
-        <div class="form-group"><label>Description</label><textarea id="editDesc" placeholder="Optional description"></textarea></div>
-        <div class="form-group"><label>Tags (comma separated)</label><input id="editTags" placeholder="dev, python, cool"></div>
-        <div class="form-actions">
-            <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
-            <button class="btn" onclick="saveBookmark()">Save</button>
-        </div>
-    </div>
-</div>
-
-<!-- Import Modal -->
-<div class="modal" id="importModal" onclick="if(event.target===this)document.getElementById('importModal').classList.remove('active')">
-    <div class="modal-box">
-        <h2>📥 Import Bookmarks</h2>
-        <p style="font-size:13px;color:var(--dim);margin-bottom:16px">Upload a browser bookmarks HTML file (Chrome/Firefox export)</p>
-        <input type="file" id="importFile" accept=".html,.htm" style="margin-bottom:16px">
-        <div class="form-actions">
-            <button class="btn btn-ghost" onclick="document.getElementById('importModal').classList.remove('active')">Cancel</button>
-            <button class="btn" onclick="doImport()">Import</button>
-        </div>
-        <div id="importResult" style="margin-top:12px;font-size:13px"></div>
-    </div>
-</div>
-
-<script>
-    let currentFilter = { q: '', tag: '', starred: false };
-
-    // Theme
-    if (localStorage.getItem('theme')) document.body.setAttribute('data-theme', localStorage.getItem('theme'));
-    function toggleTheme() {
-        const t = document.body.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-        document.body.setAttribute('data-theme', t);
-        localStorage.setItem('theme', t);
-    }
-
-    // API
-    async function api(url, opts = {}) {
-        const r = await fetch(url, opts);
-        return r.json();
-    }
-
-    // Load bookmarks
-    async function load() {
-        let url = '/api/bookmarks?';
-        if (currentFilter.q) url += `q=${encodeURIComponent(currentFilter.q)}&`;
-        else if (currentFilter.tag) url += `tag=${encodeURIComponent(currentFilter.tag)}&`;
-        else if (currentFilter.starred) url += 'starred=true&';
-
-        const data = await api(url);
-        const list = document.getElementById('bmList');
-        const empty = document.getElementById('emptyState');
-
-        if (!data.bookmarks || data.bookmarks.length === 0) {
-            list.innerHTML = '';
-            empty.style.display = 'block';
-            return;
-        }
-        empty.style.display = 'none';
-
-        list.innerHTML = data.bookmarks.map(b => `
-            <div class="bm-card">
-                <img class="bm-favicon" src="${b.favicon || ''}" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔖</text></svg>'">
-                <div class="bm-info">
-                    <div class="bm-title" onclick="window.open('${b.url}','_blank')">${esc(b.title || b.url)}</div>
-                    <div class="bm-url">${esc(b.url)}</div>
-                    ${b.tags ? `<div class="bm-tags">${b.tags.split(',').map(t => `<span class="bm-tag" onclick="filterByTag('${esc(t.trim())}')">${esc(t.trim())}</span>`).join('')}</div>` : ''}
-                </div>
-                <div class="bm-actions">
-                    <button class="star-btn ${b.starred ? 'starred' : ''}" onclick="toggleStar(${b.id},${!b.starred})">${b.starred ? '⭐' : '☆'}</button>
-                    <button class="btn btn-sm btn-ghost" onclick="editBookmark(${b.id})">✏️</button>
-                    <button class="btn btn-sm btn-danger" onclick="deleteBookmark(${b.id})">🗑</button>
-                </div>
+        <div class="form-group"><label for="editUrl">URL</label><input id="editUrl" placeholder="https://example.com" maxlength="4096" required></div>
+        <div class="form-group"><label for="editTitle">Title</label><input id="editTitle" placeholder="Bookmark title" maxlength="500"></div>
+        <div class="form-group"><label for="editDesc">Description</label><textarea id="editDesc" placeholder="Optional description" maxlength="5000"></textarea></div>
+        <div class="form-group"><label for="editTags">Tags (comma separated)</label><input id="editTags" placeholder="dev, python, cool"></div>
+        <div class="form-group">
+            <label for="editIconFile">Icon</label>
+            <div class="icon-row">
+                <span class="icon-preview" id="iconPreview"></span>
+                <input type="file" id="editIconFile" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.svg">
+                <button class="btn btn-sm btn-ghost hidden" id="iconRemove" type="button">Remove icon</button>
             </div>
-        `).join('');
-    }
+            <div class="hint">PNG, JPEG, GIF, WebP, ICO or SVG, up to 256 KB. Without an icon a letter is shown.</div>
+        </div>
+        <div class="form-error" id="editError" role="alert"></div>
+        <div class="form-actions">
+            <button class="btn btn-ghost" id="editCancel" type="button">Cancel</button>
+            <button class="btn" type="submit">Save</button>
+        </div>
+    </form>
+</div>
 
-    // Load tags
-    async function loadTags() {
-        const tags = await api('/api/tags');
-        document.getElementById('tagList').innerHTML = tags.map(t =>
-            `<div class="tag-item ${currentFilter.tag === t.name ? 'active' : ''}" onclick="filterByTag('${esc(t.name)}')">
-                <span>${esc(t.name)}</span>
-                <span class="tag-count">${t.count}</span>
-            </div>`
-        ).join('');
-    }
+<!-- Import -->
+<div class="modal" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <div class="modal-box">
+        <h2 id="importTitle">📥 Import Bookmarks</h2>
+        <p class="hint">Browser bookmarks HTML (Chrome, Firefox, Edge, Safari export; icons are kept) or a Marksman JSON export.</p>
+        <input type="file" id="importFile" accept=".html,.htm,.json">
+        <div class="form-actions">
+            <button class="btn btn-ghost" id="importCancel" type="button">Close</button>
+            <button class="btn" id="importDo" type="button">Import</button>
+        </div>
+        <div class="import-result" id="importResult" role="status"></div>
+    </div>
+</div>
 
-    // Filters
-    function filterAll() {
-        currentFilter = { q: '', tag: '', starred: false };
-        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-        document.getElementById('navAll').classList.add('active');
-        load(); loadTags();
-    }
-    function filterStarred() {
-        currentFilter = { q: '', tag: '', starred: true };
-        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-        document.getElementById('navStarred').classList.add('active');
-        load();
-    }
-    function filterByTag(tag) {
-        if (currentFilter.tag === tag) { filterAll(); return; }
-        currentFilter = { q: '', tag, starred: false };
-        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-        load(); loadTags();
-    }
+<!-- Admin login -->
+<div class="modal" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+    <form class="modal-box" id="adminForm">
+        <h2 id="adminTitle">🔒 Admin login</h2>
+        <p class="hint">Only the admin may add, edit and delete bookmarks. Everyone else can view and search.</p>
+        <div class="form-group"><label for="adminPassword">Admin password</label><input id="adminPassword" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="form-error" id="adminError" role="alert"></div>
+        <div class="form-actions">
+            <button class="btn btn-ghost" id="adminCancel" type="button">Cancel</button>
+            <button class="btn" type="submit">Log in</button>
+        </div>
+    </form>
+</div>
 
-    // Search
-    let searchTimer;
-    function debounceSearch() {
-        clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => {
-            currentFilter = { q: document.getElementById('searchInput').value.trim(), tag: '', starred: false };
-            load();
-        }, 300);
-    }
+<!-- Settings (admin) -->
+<div class="modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <form class="modal-box" id="settingsForm">
+        <h2 id="settingsTitle">⚙️ Settings</h2>
+        <div class="form-group">
+            <label for="settingsName">Name of the tool</label>
+            <input id="settingsName" maxlength="60" placeholder="Marksman" autocomplete="off">
+            <div class="hint">Shown in the header and the browser tab for everyone. Empty: back to "Marksman".</div>
+        </div>
+        <div class="form-error" id="settingsError" role="alert"></div>
+        <div class="form-actions">
+            <button class="btn btn-ghost" id="settingsReset" type="button">Default</button>
+            <button class="btn btn-ghost" id="settingsCancel" type="button">Cancel</button>
+            <button class="btn" type="submit">Save</button>
+        </div>
+    </form>
+</div>
 
-    // CRUD
-    function showAddModal() {
-        document.getElementById('modalTitle').textContent = 'Add Bookmark';
-        document.getElementById('editId').value = '';
-        document.getElementById('editUrl').value = '';
-        document.getElementById('editTitle').value = '';
-        document.getElementById('editDesc').value = '';
-        document.getElementById('editTags').value = '';
-        document.getElementById('editModal').classList.add('active');
-        document.getElementById('editUrl').focus();
-    }
+<!-- Access token -->
+<div class="modal" id="tokenModal" role="dialog" aria-modal="true" aria-labelledby="tokenTitle">
+    <form class="modal-box" id="tokenForm">
+        <h2 id="tokenTitle">🔑 Access token</h2>
+        <p class="hint">The server prints the address with the token at start (<code>#token=…</code>). Open that address or paste the token here.</p>
+        <div class="form-group"><label for="tokenInput">Token</label><input id="tokenInput" type="password" autocomplete="off"></div>
+        <div class="form-actions"><button class="btn" type="submit">Continue</button></div>
+    </form>
+</div>
 
-    async function editBookmark(id) {
-        const data = await api('/api/bookmarks');
-        const b = data.bookmarks.find(x => x.id === id);
-        if (!b) return;
-        document.getElementById('modalTitle').textContent = 'Edit Bookmark';
-        document.getElementById('editId').value = b.id;
-        document.getElementById('editUrl').value = b.url;
-        document.getElementById('editTitle').value = b.title;
-        document.getElementById('editDesc').value = b.description;
-        document.getElementById('editTags').value = b.tags;
-        document.getElementById('editModal').classList.add('active');
-    }
-
-    async function saveBookmark() {
-        const id = document.getElementById('editId').value;
-        const body = {
-            url: document.getElementById('editUrl').value,
-            title: document.getElementById('editTitle').value,
-            description: document.getElementById('editDesc').value,
-            tags: document.getElementById('editTags').value,
-        };
-        if (!body.url) return;
-
-        if (id) {
-            await api(`/api/bookmarks/${id}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-        } else {
-            await api('/api/bookmarks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-        }
-        closeModal();
-        load(); loadTags();
-    }
-
-    async function deleteBookmark(id) {
-        if (!confirm('Delete this bookmark?')) return;
-        await api(`/api/bookmarks/${id}`, { method: 'DELETE' });
-        load(); loadTags();
-    }
-
-    async function toggleStar(id, starred) {
-        await api(`/api/bookmarks/${id}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ starred }) });
-        load();
-    }
-
-    function closeModal() { document.getElementById('editModal').classList.remove('active'); }
-
-    // Import
-    function showImportModal() {
-        document.getElementById('importResult').textContent = '';
-        document.getElementById('importFile').value = '';
-        document.getElementById('importModal').classList.add('active');
-    }
-
-    async function doImport() {
-        const file = document.getElementById('importFile').files[0];
-        if (!file) return;
-        const fd = new FormData();
-        fd.append('file', file);
-        const r = await fetch('/api/import', { method: 'POST', body: fd });
-        const data = await r.json();
-        document.getElementById('importResult').textContent = `✅ Imported ${data.imported} bookmarks (${data.total_found} found)`;
-        load(); loadTags();
-    }
-
-    function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
-
-    // Init
-    load();
-    loadTags();
-</script>
 </body>
 </html>

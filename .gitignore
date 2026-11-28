@@ -1,5 +1,10 @@
 __pycache__/
 *.pyc
 *.db
+*.db-wal
+*.db-shm
+*.token
+data/
 .env
 .DS_Store
+.update-backup/
