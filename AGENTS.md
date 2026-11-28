@@ -30,6 +30,12 @@ English.
   with `hmac.compare_digest`. Writing requests only as `application/json`
   with our own `Origin`; the `Host` header is checked (DNS rebinding). No
   CORS. Default bind address `127.0.0.1`.
+- Admin mode: with `MARKSMAN_ADMIN_HASH` set, every writing endpoint calls
+  `_require_admin()` (header `X-Marksman-Admin`, session from
+  `/api/admin/login`); reading stays open to everyone with access. Only the
+  PBKDF2 hash is stored, never the password; the hash comes from the
+  environment only. A wrong admin password answers 403 (401 means "access
+  token wrong" to the UI). `service-install.sh` requires an admin password.
 - URLs only with `http`, `https`, `ftp` or `mailto`. Uploaded icons are
   checked by content (magic bytes), not by extension; size limited. SVG is
   served with its own sandboxing CSP.
@@ -40,7 +46,7 @@ English.
 - Start and operation via the scripts in the root folder: `start-web.sh`
   (foreground, opens the browser), `service-install.sh` / `service-stop.sh`
   (systemd user service with linger; asks whether to use a token,
-  `--with-token`/`--no-token`). Never pass the token as an argument
+  `--with-token`/`--no-token`, and for the admin password). Never pass the token as an argument
   (process list), only via the environment or the file
   `~/.config/marksman/service.env` (`0600`); the start message with the token
   stays out of the journal (`StandardOutput=null`).

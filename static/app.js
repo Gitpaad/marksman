@@ -4,6 +4,7 @@
 (function () {
     const $ = (id) => document.getElementById(id);
     const TOKEN_KEY = 'marksman-token';
+    const ADMIN_KEY = 'marksman-admin';   // admin session: sessionStorage, ends with the tab
     const THEME_KEY = 'theme';
     const PAGE_SIZE = 50;
     const MAX_ICON = 256 * 1024;
@@ -16,6 +17,8 @@
     let removeIcon = false;
     let loadSeq = 0;
     const iconCache = new Map(); // icon id -> Promise<object URL|null>
+    // Admin mode: without admin password on the server everyone may edit.
+    let role = { adminEnabled: false, canEdit: false };
 
     // ---- storage (may be blocked) -----------------------------------------
     function store(key, value) {
@@ -23,6 +26,14 @@
             if (value === undefined) return localStorage.getItem(key);
             if (value === null) localStorage.removeItem(key);
             else localStorage.setItem(key, value);
+        } catch (e) { /* private mode */ }
+        return null;
+    }
+    function session(value) {
+        try {
+            if (value === undefined) return sessionStorage.getItem(ADMIN_KEY);
+            if (value === null) sessionStorage.removeItem(ADMIN_KEY);
+            else sessionStorage.setItem(ADMIN_KEY, value);
         } catch (e) { /* private mode */ }
         return null;
     }
@@ -55,6 +66,8 @@
         const headers = Object.assign({}, opts.headers);
         const token = store(TOKEN_KEY);
         if (token) headers['X-Marksman-Token'] = token;
+        const admin = session();
+        if (admin) headers['X-Marksman-Admin'] = admin;
         if (opts.json !== undefined) {
             headers['Content-Type'] = 'application/json';
             opts = Object.assign({}, opts, { body: JSON.stringify(opts.json) });
@@ -67,6 +80,12 @@
         if (!r.ok) {
             let msg = 'Request failed (' + r.status + ')';
             try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) { /* not JSON */ }
+            if (r.status === 403 && /admin login/i.test(msg)) {
+                // Session expired or server restarted: log in again.
+                session(null);
+                setRole({ adminEnabled: true, canEdit: false });
+                showAdminModal();
+            }
             throw new ApiError(r.status, msg);
         }
         return r;
@@ -155,10 +174,16 @@
         }
         c.appendChild(info);
         const actions = el('div', 'bm-actions');
-        actions.appendChild(button('star-btn' + (b.starred ? ' starred' : ''), b.starred ? '⭐' : '☆',
-            b.starred ? 'Unstar' : 'Star', () => toggleStar(b)));
-        actions.appendChild(button('btn btn-sm btn-ghost', '✏️', 'Edit', () => editBookmark(b.id)));
-        actions.appendChild(button('btn btn-sm btn-danger', '🗑', 'Delete', () => deleteBookmark(b)));
+        if (role.canEdit) {
+            actions.appendChild(button('star-btn' + (b.starred ? ' starred' : ''), b.starred ? '⭐' : '☆',
+                b.starred ? 'Unstar' : 'Star', () => toggleStar(b)));
+            actions.appendChild(button('btn btn-sm btn-ghost', '✏️', 'Edit', () => editBookmark(b.id)));
+            actions.appendChild(button('btn btn-sm btn-danger', '🗑', 'Delete', () => deleteBookmark(b)));
+        } else if (b.starred) {
+            const star = el('span', 'star-btn starred', '⭐');
+            star.title = 'Starred';
+            actions.appendChild(star);
+        }
         c.appendChild(actions);
         return c;
     }
@@ -233,7 +258,63 @@
     // ---- modals -------------------------------------------------------------
     function openModal(id) { $(id).classList.add('active'); }
     function closeModal(id) { $(id).classList.remove('active'); }
-    function closeAll() { ['editModal', 'importModal'].forEach(closeModal); }
+    function closeAll() { ['editModal', 'importModal', 'adminModal'].forEach(closeModal); }
+
+    // ---- admin mode ---------------------------------------------------------
+    function setRole(r) {
+        const changed = r.canEdit !== role.canEdit;
+        role = r;
+        $('addBtn').classList.toggle('hidden', !role.canEdit);
+        $('importBtn').classList.toggle('hidden', !role.canEdit);
+        $('adminBtn').classList.toggle('hidden', !role.adminEnabled);
+        $('adminBtn').textContent = role.canEdit ? '🔓 Logout' : '🔒 Admin';
+        $('adminBtn').title = role.canEdit ? 'Log out as admin' : 'Admin login';
+        if (!role.canEdit) closeModal('editModal');
+        if (!role.canEdit) closeModal('importModal');
+        return changed;
+    }
+
+    async function loadInfo() {
+        try {
+            const info = await api('/api/info');
+            if (info.admin_enabled && !info.can_edit) session(null);
+            return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
+        } catch (e) { fail(e); return false; }
+    }
+
+    function showAdminModal() {
+        if ($('adminModal').classList.contains('active')) return;
+        $('adminPassword').value = '';
+        $('adminError').textContent = '';
+        openModal('adminModal');
+        $('adminPassword').focus();
+    }
+
+    async function adminLogin(ev) {
+        ev.preventDefault();
+        const password = $('adminPassword').value;
+        if (!password) return;
+        try {
+            const r = await api('/api/admin/login', { method: 'POST', json: { password } });
+            session(r.session);
+        } catch (e) {
+            $('adminError').textContent = e.message;
+            $('adminPassword').select();
+            return;
+        }
+        $('adminPassword').value = '';
+        closeModal('adminModal');
+        await loadInfo();
+        refresh();
+    }
+
+    async function adminButton() {
+        if (!role.canEdit) { showAdminModal(); return; }
+        try { await api('/api/admin/logout', { method: 'POST', json: {} }); } catch (e) { /* ignore */ }
+        session(null);
+        await loadInfo();
+        refresh();
+    }
 
     function showTokenModal() {
         if ($('tokenModal').classList.contains('active')) return;
@@ -406,6 +487,9 @@
         $('importBtn').addEventListener('click', showImportModal);
         $('exportBtn').addEventListener('click', doExport);
         $('themeBtn').addEventListener('click', toggleTheme);
+        $('adminBtn').addEventListener('click', adminButton);
+        $('adminForm').addEventListener('submit', adminLogin);
+        $('adminCancel').addEventListener('click', () => closeModal('adminModal'));
         $('navAll').addEventListener('click', filterAll);
         $('navStarred').addEventListener('click', filterStarred);
         $('moreBtn').addEventListener('click', () => load(true));
@@ -424,15 +508,15 @@
             closeModal('tokenModal');
             iconCache.clear();
             setStatus('');
-            refresh();
+            loadInfo().then(refresh);
         });
 
-        ['editModal', 'importModal'].forEach((id) => {
+        ['editModal', 'importModal', 'adminModal'].forEach((id) => {
             $(id).addEventListener('mousedown', (ev) => { if (ev.target === ev.currentTarget) closeModal(id); });
         });
         document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeAll(); });
 
-        refresh();
+        loadInfo().then(refresh);
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

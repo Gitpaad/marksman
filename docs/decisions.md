@@ -45,6 +45,26 @@ Now:
 - The UI runs under a strict CSP (`script-src 'self'`, no `unsafe-inline`);
   API data reaches the DOM only via `textContent`.
 
+## Admin mode
+
+The access token decides who may use Marksman at all; the admin password
+decides who may change it. With `MARKSMAN_ADMIN_HASH` set, reading (list,
+search, tags, icons, export) stays open to everyone with access, every write
+needs an admin session.
+
+- Only a salted PBKDF2-SHA256 hash (600 000 iterations) is stored, written as
+  `pbkdf2_sha256:<iterations>:<salt>:<hash>` without `$` or quotes, so it fits
+  a systemd environment file. It is read from the environment only, never
+  from the command line (process list).
+- `POST /api/admin/login` returns a random session (12 hours, in memory: a
+  restart logs out). The UI keeps it in `sessionStorage`, so it ends with the
+  tab, and sends it as `X-Marksman-Admin`; no cookie, hence no CSRF.
+- 5 wrong passwords from one address block the login for 5 minutes.
+- A wrong admin password answers 403, because 401 means "access token wrong"
+  to the UI.
+- `service-install.sh` requires an admin password; `start-web.sh` (local, in
+  the foreground) runs without, then everyone with access may edit.
+
 ## Input
 
 - URL schemes only `http`, `https`, `ftp`, `mailto` (1.x stored `javascript:`

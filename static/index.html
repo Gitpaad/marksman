@@ -15,10 +15,11 @@
     <button class="logo" id="logo" type="button">🔖 <span class="logo-text">Marksman</span></button>
     <input class="search-box" id="searchInput" type="search" placeholder="Search bookmarks..." autocomplete="off" aria-label="Search bookmarks">
     <div class="actions">
-        <button class="btn" id="addBtn" type="button">+ Add</button>
-        <button class="btn btn-ghost" id="importBtn" type="button" title="Import">📥</button>
+        <button class="btn hidden" id="addBtn" type="button">+ Add</button>
+        <button class="btn btn-ghost hidden" id="importBtn" type="button" title="Import">📥</button>
         <button class="btn btn-ghost" id="exportBtn" type="button" title="Export (JSON with icons)">📤</button>
         <button class="btn btn-ghost" id="themeBtn" type="button" title="Toggle theme">🌓</button>
+        <button class="btn btn-ghost hidden" id="adminBtn" type="button" title="Admin login">🔒 Admin</button>
     </div>
 </header>
 
@@ -77,6 +78,20 @@
         </div>
         <div class="import-result" id="importResult" role="status"></div>
     </div>
+</div>
+
+<!-- Admin login -->
+<div class="modal" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+    <form class="modal-box" id="adminForm">
+        <h2 id="adminTitle">🔒 Admin login</h2>
+        <p class="hint">Only the admin may add, edit and delete bookmarks. Everyone else can view and search.</p>
+        <div class="form-group"><label for="adminPassword">Admin password</label><input id="adminPassword" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="form-error" id="adminError" role="alert"></div>
+        <div class="form-actions">
+            <button class="btn btn-ghost" id="adminCancel" type="button">Cancel</button>
+            <button class="btn" type="submit">Log in</button>
+        </div>
+    </form>
 </div>
 
 <!-- Access token -->

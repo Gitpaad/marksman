@@ -4,7 +4,7 @@
 # service with linger).
 #
 # Usage (as the user the service should run as, not as root):
-#   ./service-install.sh            # asks whether to use an access token, and for it
+#   ./service-install.sh            # asks for the access token and the admin password
 #   ./service-install.sh --no-token # without access token (only you on this machine)
 #   ./service-install.sh --host 0.0.0.0 --hostname bookmarks.example.com \
 #       --cert ~/marksman.pem --key ~/marksman.key
@@ -29,6 +29,7 @@ CERT=""
 KEY=""
 DB=""
 TOKEN_FILE=""
+ADMIN_FILE=""
 USE_TOKEN=""          # yes / no / empty: ask (terminal) or keep the previous choice
 HOSTNAMES=()
 EXTRA=()
@@ -39,6 +40,7 @@ usage() {
 
 Options:
   --token-file FILE     read the token from the first line of FILE
+  --admin-password-file FILE  read the admin password from the first line of FILE
   --with-token          protect with an access token (default)
   --no-token            no access token: only if you alone use this machine, or
                         behind a reverse proxy with its own login
@@ -52,6 +54,8 @@ Options:
 Token without prompt: environment variable MARKSMAN_TOKEN.
 Without --with-token/--no-token the script asks in a terminal; otherwise the
 previous choice applies (first time: with token).
+The admin password is required (at least 12 characters): only the admin may add,
+edit and delete bookmarks. Only its hash is stored.
 A second call keeps the previous settings unless an option changes them.
 TEXT
 }
@@ -92,6 +96,10 @@ while [[ $# -gt 0 ]]; do
             fail "--token does not exist here: 'ps' shows arguments to every user." \
                  "Without options the script asks for the token (hidden input)." ;;
         --token-file) need_value "$@"; TOKEN_FILE="$(absolute "$2")"; USE_TOKEN="yes"; shift 2 ;;
+        --admin-password-file) need_value "$@"; ADMIN_FILE="$(absolute "$2")"; shift 2 ;;
+        --admin-password|--admin-password=*)
+            fail "--admin-password does not exist: 'ps' shows arguments to every user." \
+                 "Without options the script asks for it (hidden input)." ;;
         --with-token) USE_TOKEN="yes"; shift ;;
         --no-token) USE_TOKEN="no"; shift ;;
         --host) need_value "$@"; HOST="$2"; shift 2 ;;
@@ -265,6 +273,54 @@ if [[ "$USE_TOKEN" == "yes" && -z "$TOKEN" ]]; then
 fi
 [[ -z "$TOKEN" ]] || check_token "$TOKEN"
 
+# -- Admin password ---------------------------------------------------------------
+
+# Only the hash is stored (PBKDF2); the password goes to Python via stdin,
+# never as an argument.
+admin_hash() {
+    printf '%s\n' "$1" | (cd "$PROGRAM" && "$PYTHON" server.py --hash-password) \
+        || fail "the admin password needs at least 12 characters."
+}
+
+ADMIN_HASH="$(previous MARKSMAN_ADMIN_HASH)"
+if [[ -n "$ADMIN_FILE" ]]; then
+    [[ -r "$ADMIN_FILE" ]] || fail "admin password file '$ADMIN_FILE' is not readable."
+    ADMIN_HASH="$(admin_hash "$(head -n 1 "$ADMIN_FILE" | tr -d '\r')")"
+elif [[ -t 0 ]]; then
+    echo
+    echo "Admin password: only the admin may add, edit and delete bookmarks"
+    echo "(button 'Admin' in the web page). Everyone else can view and search."
+    while true; do
+        if [[ -n "$ADMIN_HASH" ]]; then
+            echo "Enter the admin password (empty: keep the previous one)."
+        else
+            echo "Enter the admin password (at least 12 characters)."
+        fi
+        IFS= read -rsp "Admin password: " ADMIN_PW; echo
+        if [[ -z "$ADMIN_PW" ]]; then
+            [[ -n "$ADMIN_HASH" ]] && break
+            echo "The admin password is required." >&2
+            continue
+        fi
+        if [[ ${#ADMIN_PW} -lt 12 ]]; then
+            echo "Too short: at least 12 characters." >&2
+            continue
+        fi
+        IFS= read -rsp "Repeat admin password: " ADMIN_PW2; echo
+        if [[ "$ADMIN_PW" != "$ADMIN_PW2" ]]; then
+            echo "The two entries do not match." >&2
+            continue
+        fi
+        ADMIN_HASH="$(admin_hash "$ADMIN_PW")"
+        break
+    done
+    unset ADMIN_PW ADMIN_PW2
+fi
+[[ -n "$ADMIN_HASH" ]] || fail "an admin password is required: run in a terminal or pass" \
+    "--admin-password-file FILE."
+[[ "$ADMIN_HASH" =~ ^pbkdf2_sha256:[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$ ]] \
+    || fail "the stored admin password hash is invalid; set a new admin password."
+
 # -- Write files ---------------------------------------------------------------
 
 # One argument for ExecStart: in quotes, \ and " escaped, % and $ doubled
@@ -304,6 +360,7 @@ NEW_ENV="$(mktemp "$ENV_FILE.XXXXXX")"
 {
     [[ -z "$TOKEN" ]] || printf 'MARKSMAN_TOKEN=%s\n' "$TOKEN"
     [[ "$USE_TOKEN" == "yes" ]] || printf 'MARKSMAN_NO_TOKEN=1\n'
+    printf 'MARKSMAN_ADMIN_HASH=%s\n' "$ADMIN_HASH"
     printf 'MARKSMAN_HOST=%s\n' "$HOST"
     printf 'MARKSMAN_PORT=%s\n' "$PORT"
     printf 'MARKSMAN_DB=%s\n' "$DB"
@@ -403,6 +460,7 @@ echo "Service '$SERVICE' is running."
 echo "  Address      : $SCHEME://$SHOWN:$PORT/"
 echo "  Program      : $PROGRAM"
 echo "  Database     : $DB"
+echo "  Admin mode   : on (editing only after 'Admin' login in the web page)"
 if [[ "$USE_TOKEN" == "yes" ]]; then
     echo "  Access token : on (stored in $ENV_FILE, readable only by $USER)"
 else

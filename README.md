@@ -15,6 +15,7 @@ Python standard library only — no dependencies, no third-party requests.
 - 🌓 Dark/Light themes (follows the system by default)
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
+- 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
 
 ## Quick Start
 
@@ -37,13 +38,14 @@ Runs as a systemd user service: keeps running after logout and starts again
 after a reboot (linger).
 
 ```bash
-./service-install.sh     # asks whether to use an access token, and for it
+./service-install.sh     # asks for the access token and the admin password
 ./service-stop.sh        # stop; --remove also deletes the unit file and token file
 ```
 
 Run both as the user the service should run as, not as root. Options
 (`./service-install.sh --help`): `--host`, `--port`, `--hostname`,
-`--db`, `--cert`/`--key` (HTTPS), `--token-file`, `--with-token`/`--no-token`.
+`--db`, `--cert`/`--key` (HTTPS), `--token-file`, `--with-token`/`--no-token`,
+`--admin-password-file`.
 
 The access token is entered once per browser, which then remembers it. The
 install script asks whether you want one (default: yes). Without a token every
@@ -56,6 +58,24 @@ as an argument; it lives in `~/.config/marksman/service.env` (`0600`).
 
 Status and log: `systemctl --user status marksman`,
 `journalctl --user -u marksman -f`.
+
+## Admin mode
+
+With an admin password set, everyone with access can view, search and export,
+but only the admin can add, edit, star and delete bookmarks, upload icons and
+import. The admin logs in with the button **🔒 Admin** in the web page; the
+login lasts 12 hours and ends when the browser tab is closed. After 5 wrong
+passwords from one address, login is blocked for 5 minutes.
+
+`service-install.sh` requires an admin password (at least 12 characters,
+entered hidden; empty input keeps the previous one). Only a salted PBKDF2 hash
+is stored, in `~/.config/marksman/service.env` as `MARKSMAN_ADMIN_HASH`.
+Without `MARKSMAN_ADMIN_HASH` (e.g. with `start-web.sh`) the admin mode is off
+and everyone with access may edit. To set the hash by hand:
+
+```bash
+python3 server.py --hash-password    # type the password, Enter; prints the hash
+```
 
 ## Updates (one file)
 
@@ -83,6 +103,7 @@ Needs neither Git nor network. The database is not touched. Details:
 | `--no-token` | `MARKSMAN_NO_TOKEN=1` | off — only behind a reverse proxy with its own login |
 | `--hostname` | `MARKSMAN_HOSTNAMES` (comma separated) | any name when not bound to localhost |
 | `--cert`, `--key` | `MARKSMAN_CERT`, `MARKSMAN_KEY` | off — HTTPS with your own certificate (PEM) |
+| — | `MARKSMAN_ADMIN_HASH` | off — admin mode (hash from `--hash-password`; environment only) |
 
 When Marksman is reachable from the network, use HTTPS (`--cert`/`--key` or a
 reverse proxy) and set `--hostname` to the public name.

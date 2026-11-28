@@ -5,19 +5,26 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import logging
 import os
 import shutil
 import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import quote
 
 import server
+
+# Expected warnings (failed logins) stay out of the test output.
+server.logger.addHandler(logging.NullHandler())
+server.logger.propagate = False
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "test-token-0123456789abcdef"
@@ -26,14 +33,21 @@ PNG = base64.b64decode(
 PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
 
 
+ADMIN_PASSWORD = "correct horse battery"
+# Few iterations: fast tests; the format is the same as in production.
+ADMIN_HASH = server.hash_password(ADMIN_PASSWORD, iterations=1000)
+
+
 class ServerTestCase(unittest.TestCase):
     token = TOKEN
+    admin_hash = None
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = os.path.join(self.tmp.name, "marksman.db")
-        self.httpd = server.MarksmanServer(("127.0.0.1", 0), server.Store(self.db), self.token)
+        self.httpd = server.MarksmanServer(("127.0.0.1", 0), server.Store(self.db), self.token,
+                                           admin_hash=self.admin_hash)
         self.port = self.httpd.server_address[1]
         thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         thread.start()
@@ -393,6 +407,118 @@ class TestTLS(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+
+class TestAdmin(ServerTestCase):
+    admin_hash = ADMIN_HASH
+
+    def login(self, password=ADMIN_PASSWORD):
+        return self.call("POST", "/api/admin/login", {"password": password})
+
+    def test_viewers_read_but_do_not_edit(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual((info["admin_enabled"], info["can_edit"]), (True, False))
+        status, _, _ = self.call("GET", "/api/bookmarks")
+        self.assertEqual(status, 200)
+        for method, path, body in (("POST", "/api/bookmarks", {"url": "https://example.com"}),
+                                   ("PUT", "/api/bookmarks/1", {"title": "x"}),
+                                   ("DELETE", "/api/bookmarks/1", None),
+                                   ("PUT", "/api/bookmarks/1/icon", {"data": PNG_URL}),
+                                   ("DELETE", "/api/bookmarks/1/icon", None),
+                                   ("POST", "/api/import", {"content": NETSCAPE})):
+            status, err, _ = self.call(method, path, body)
+            self.assertEqual(status, 403, (method, path))
+            self.assertIn("Admin login", err["error"])
+        status, _, _ = self.call("GET", "/api/export")
+        self.assertEqual(status, 200)
+
+    def test_login_edit_logout(self):
+        status, err, _ = self.login("wrong password!")
+        self.assertEqual(status, 403, err)
+        self.assertEqual(err["error"], "Wrong admin password.")
+        status, body, _ = self.login()
+        self.assertEqual(status, 200, body)
+        admin = {"X-Marksman-Admin": body["session"]}
+        _, info, _ = self.call("GET", "/api/info", headers=admin)
+        self.assertTrue(info["can_edit"])
+        status, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"}, headers=admin)
+        self.assertEqual(status, 201, b)
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}", {"starred": True}, headers=admin)
+        self.assertEqual(status, 200)
+        # The session works only together with the access token.
+        status, _, _ = self.call("GET", "/api/info", headers=admin, token=False)
+        self.assertEqual(status, 401)
+        status, _, _ = self.call("POST", "/api/admin/logout", {}, headers=admin)
+        self.assertEqual(status, 200)
+        status, _, _ = self.call("DELETE", f"/api/bookmarks/{b['id']}", headers=admin)
+        self.assertEqual(status, 403)
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.org"},
+                                 headers={"X-Marksman-Admin": "made-up"})
+        self.assertEqual(status, 403)
+
+    def test_session_expires(self):
+        _, body, _ = self.login()
+        admin = {"X-Marksman-Admin": body["session"]}
+        with self.httpd.admin._lock:
+            self.httpd.admin._sessions[body["session"]] = time.time() - 1
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"}, headers=admin)
+        self.assertEqual(status, 403)
+
+    def test_lockout_after_failed_attempts(self):
+        for _ in range(server.LOGIN_MAX_FAILURES):
+            status, _, _ = self.login("wrong password!")
+            self.assertEqual(status, 403)
+        # Locked: even the right password is refused for a while.
+        status, err, _ = self.login()
+        self.assertEqual(status, 429, err)
+        self.assertIn("Too many", err["error"])
+        with self.httpd.admin._lock:
+            self.httpd.admin._failures.clear()
+        status, _, _ = self.login()
+        self.assertEqual(status, 200)
+
+    def test_bad_login_input(self):
+        for body in ({"password": 5}, {"password": "x" * 2000}, {}):
+            status, _, _ = self.call("POST", "/api/admin/login", body)
+            self.assertEqual(status, 400, body)
+
+
+class TestAdminOff(ServerTestCase):
+    def test_everyone_edits_without_admin_password(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual((info["admin_enabled"], info["can_edit"]), (False, True))
+        status, _, _ = self.call("POST", "/api/admin/login", {"password": "whatever-whatever"})
+        self.assertEqual(status, 404)
+
+
+class TestPasswordHash(unittest.TestCase):
+    def test_format_and_verify(self):
+        stored = server.hash_password("a long admin password")
+        self.assertTrue(stored.startswith("pbkdf2_sha256:600000:"))
+        self.assertNotRegex(stored, r"[$'\"\\\s]")      # fits a systemd environment file
+        self.assertTrue(server.verify_password("a long admin password", stored))
+        self.assertFalse(server.verify_password("a long admin passworD", stored))
+        self.assertNotEqual(stored, server.hash_password("a long admin password"))  # salted
+        for bad in ("", "plain", "pbkdf2_sha256:x:y:z", "md5:1:2:3"):
+            self.assertFalse(server.verify_password("x", bad))
+            with self.assertRaises(ValueError):
+                server.AdminAuth(bad or "x")
+
+    def test_cli(self):
+        script = str(ROOT / "server.py")
+        run = subprocess.run([sys.executable, script, "--hash-password"], input="short\n",
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("at least 12", run.stderr)
+        run = subprocess.run([sys.executable, script, "--hash-password"],
+                             input="a long admin password\n", capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(server.verify_password("a long admin password", run.stdout.strip()))
+        env = dict(os.environ, MARKSMAN_ADMIN_HASH="broken")
+        run = subprocess.run([sys.executable, script, "--port", "0"], env=env,
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("MARKSMAN_ADMIN_HASH", run.stderr)
 
 
 class TestHelpers(unittest.TestCase):

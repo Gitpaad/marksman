@@ -77,6 +77,7 @@ class TestScripts(unittest.TestCase):
             (["--token", "secret-secret-secret"], "'ps' shows arguments"),
             (["--token=secret-secret-secret"], "'ps' shows arguments"),
             (["--unknown"], "unknown option"),
+            (["--admin-password", "secret-secret-secret"], "'ps' shows arguments"),
             (["--port"], "needs a value"),
             (["--", "--no-token"], "its own option"),
             (["--", "--db", "x.db"], "its own option"),
@@ -177,6 +178,10 @@ class TestServiceFlow(unittest.TestCase):
                         USER=os.environ.get("USER", "test"))
         self.env.pop("MARKSMAN_TOKEN", None)
         self.addCleanup(self._clean_up)
+        self.admin_password = "admin password for tests"
+        self.admin_file = self.tmp / "admin.txt"
+        self.admin_file.write_text(self.admin_password + "\n", encoding="utf-8")
+        self.admin = ("--admin-password-file", str(self.admin_file))
 
     def _clean_up(self):
         subprocess.run([BASH, str(STOP)], env=self.env, capture_output=True)
@@ -193,17 +198,37 @@ class TestServiceFlow(unittest.TestCase):
         with opener.open(request, timeout=2) as r:
             return r.status
 
+    def _post(self, path, body, token=None, admin=None):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["X-Marksman-Token"] = token
+        if admin:
+            headers["X-Marksman-Admin"] = admin
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method="POST",
+                                         data=json.dumps(body).encode(), headers=headers)
+        try:
+            with opener.open(request, timeout=10) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
     def test_install_repeat_stop(self):
         token = "a-long-test-token-123456"
         db = self.tmp / "data" / "marksman.db"
-        run = self._run(INSTALL, "--port", str(self.port), "--db", str(db), MARKSMAN_TOKEN=token)
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(db), *self.admin,
+                        MARKSMAN_TOKEN=token)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("is running", run.stdout)
+        self.assertIn("Admin mode   : on", run.stdout)
         self.assertNotIn(token, run.stdout)
         env_file = self.config / "marksman" / "service.env"
         unit = (self.config / "systemd" / "user" / "marksman.service").read_text(encoding="utf-8")
         self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
-        self.assertIn(f"MARKSMAN_TOKEN={token}", env_file.read_text(encoding="utf-8"))
+        env_text = env_file.read_text(encoding="utf-8")
+        self.assertIn(f"MARKSMAN_TOKEN={token}", env_text)
+        self.assertIn("MARKSMAN_ADMIN_HASH=pbkdf2_sha256:", env_text)
+        self.assertNotIn(self.admin_password, env_text + unit + run.stdout)
         self.assertNotIn(token, unit)
         self.assertIn("StandardOutput=null", unit)
         self.assertEqual(self._get("/api/tags", token), 200)
@@ -211,11 +236,25 @@ class TestServiceFlow(unittest.TestCase):
             self._get("/api/tags")
         self.assertTrue(db.is_file())
 
-        # Second call without options: token, port and database are kept.
+        # Viewers read, only the admin edits.
+        status, _ = self._post("/api/bookmarks", {"url": "https://example.com"}, token)
+        self.assertEqual(status, 403)
+        status, body = self._post("/api/admin/login", {"password": self.admin_password}, token)
+        self.assertEqual(status, 200, body)
+        status, _ = self._post("/api/bookmarks", {"url": "https://example.com"}, token,
+                               body["session"])
+        self.assertEqual(status, 201)
+
+        # Second call without options: token, admin password, port and database are kept.
         run = self._run(INSTALL)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn(str(self.port), run.stdout)
         self.assertEqual(self._get("/api/tags", token), 200)
+        self.assertEqual(env_text.split("MARKSMAN_ADMIN_HASH=")[1].split("\n")[0],
+                         env_file.read_text(encoding="utf-8").split("MARKSMAN_ADMIN_HASH=")[1]
+                         .split("\n")[0])
+        status, body = self._post("/api/admin/login", {"password": self.admin_password}, token)
+        self.assertEqual(status, 200, body)
 
         run = self._run(STOP)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -232,7 +271,7 @@ class TestServiceFlow(unittest.TestCase):
         token = "a-long-test-token-123456"
         env_file = self.config / "marksman" / "service.env"
         run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"),
-                        MARKSMAN_TOKEN=token)
+                        *self.admin, MARKSMAN_TOKEN=token)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         # Switched off: open without token; the previous token stays in the file.
         run = self._run(INSTALL, "--no-token")
@@ -254,8 +293,19 @@ class TestServiceFlow(unittest.TestCase):
             self._get("/api/tags")
         self.assertEqual(self._get("/api/tags", token), 200)
 
+    def test_admin_password_is_required(self):
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("admin password is required", run.stderr)
+        self.admin_file.write_text("too short\n", encoding="utf-8")
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"),
+                        *self.admin)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("at least 12", run.stderr)
+        self.assertFalse((self.config / "marksman" / "service.env").exists())
+
     def test_asks_in_terminal(self):
-        """In a terminal the script asks whether to use a token; 'n' switches it off."""
+        """In a terminal the script asks for token and admin password."""
         master, slave = pty.openpty()
         process = subprocess.Popen(
             [BASH, str(INSTALL), "--port", str(self.port), "--db", str(self.tmp / "m.db")],
@@ -263,6 +313,11 @@ class TestServiceFlow(unittest.TestCase):
         os.close(slave)
         output = b""
         answered = False
+        answers = [(b"access token? [Y/n]", b"n\n"),
+                   (b"Admin password:", b"short\n"),            # too short: asked again
+                   (b"Admin password:", self.admin_password.encode() + b"\n"),
+                   (b"Repeat admin password:", self.admin_password.encode() + b"\n")]
+        seen = 0
         deadline = time.time() + 60
         while time.time() < deadline:
             ready, _, _ = select.select([master], [], [], 0.5)
@@ -274,9 +329,14 @@ class TestServiceFlow(unittest.TestCase):
                 if not chunk:
                     break
                 output += chunk
-            if not answered and b"access token? [Y/n]" in output:
-                os.write(master, b"n\n")
-                answered = True
+            if answers:
+                prompt, reply = answers[0]
+                position = output.find(prompt, seen)
+                if position >= 0:
+                    os.write(master, reply)
+                    seen = position + len(prompt)
+                    answers.pop(0)
+                    answered = not answers
             if process.poll() is not None and not ready:
                 break
         os.close(master)
@@ -285,10 +345,15 @@ class TestServiceFlow(unittest.TestCase):
         self.assertTrue(answered, text)
         self.assertEqual(process.returncode, 0, text)
         self.assertIn("Access token : OFF", text)
+        self.assertIn("Too short", text)
+        self.assertNotIn(self.admin_password, text)
         self.assertEqual(self._get("/api/tags"), 200)
+        status, _ = self._post("/api/admin/login", {"password": self.admin_password})
+        self.assertEqual(status, 200)
 
     def test_new_token_is_generated_and_shown(self):
-        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"))
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"),
+                        *self.admin)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("New access token", run.stdout)
         text = (self.config / "marksman" / "service.env").read_text(encoding="utf-8")

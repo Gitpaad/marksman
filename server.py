@@ -24,6 +24,7 @@ import socket
 import sqlite3
 import ssl
 import sys
+import threading
 import time
 from html.parser import HTMLParser
 from http import HTTPStatus
@@ -55,6 +56,13 @@ DEFAULT_LIMIT = 50
 
 ALLOWED_SCHEMES = ("http", "https", "ftp", "mailto")
 TOKEN_HEADER = "X-Marksman-Token"
+ADMIN_HEADER = "X-Marksman-Admin"
+ADMIN_ITERATIONS = 600_000
+MIN_ADMIN_PASSWORD = 12
+MAX_ADMIN_PASSWORD = 1024
+ADMIN_SESSION_SECONDS = 12 * 3600
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_SECONDS = 300
 LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 STATIC_FILES = {
@@ -668,14 +676,119 @@ def is_loopback(address: str) -> bool:
         return False
 
 
+# ---------------------------------------------------------------------------
+# Admin mode
+# ---------------------------------------------------------------------------
+
+def hash_password(password: str, iterations: int = ADMIN_ITERATIONS,
+                  salt: Optional[bytes] = None) -> str:
+    """PBKDF2-SHA256 as 'pbkdf2_sha256:<iterations>:<salt>:<hash>' (base64url).
+
+    No '$' or quotes: the value goes into a systemd environment file.
+    """
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    enc = lambda b: base64.urlsafe_b64encode(b).decode("ascii").rstrip("=")   # noqa: E731
+    return f"pbkdf2_sha256:{iterations}:{enc(salt)}:{enc(digest)}"
+
+
+def _parse_hash(stored: str) -> Optional[Tuple[int, bytes, bytes]]:
+    parts = stored.strip().split(":")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return None
+    try:
+        iterations = int(parts[1])
+        dec = lambda t: base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))      # noqa: E731
+        salt, digest = dec(parts[2]), dec(parts[3])
+    except (ValueError, binascii.Error):
+        return None
+    if not 1000 <= iterations <= 10_000_000 or len(salt) < 8 or len(digest) != 32:
+        return None
+    return iterations, salt, digest
+
+
+def verify_password(password: str, stored: str) -> bool:
+    parsed = _parse_hash(stored)
+    if parsed is None:
+        return False
+    iterations, salt, digest = parsed
+    candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(candidate, digest)
+
+
+class AdminAuth:
+    """Admin password (hash only) and the admin sessions in memory.
+
+    Without a hash the admin mode is off and everyone with access may edit.
+    """
+
+    def __init__(self, stored_hash: Optional[str]) -> None:
+        if stored_hash and _parse_hash(stored_hash) is None:
+            raise ValueError("invalid admin password hash")
+        self.stored_hash = stored_hash or None
+        self._sessions: Dict[str, float] = {}
+        self._failures: Dict[str, Tuple[int, float]] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def enabled(self) -> bool:
+        return self.stored_hash is not None
+
+    def login(self, password: Any, client: str) -> str:
+        if not self.enabled:
+            raise ApiError(HTTPStatus.NOT_FOUND, "Admin mode is not set up.")
+        if not isinstance(password, str) or len(password) > MAX_ADMIN_PASSWORD:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "'password' must be text.")
+        now = time.time()
+        with self._lock:
+            count, since = self._failures.get(client, (0, now))
+            if count >= LOGIN_MAX_FAILURES and now - since < LOGIN_LOCK_SECONDS:
+                wait = int(LOGIN_LOCK_SECONDS - (now - since)) // 60 + 1
+                raise ApiError(HTTPStatus.TOO_MANY_REQUESTS,
+                               f"Too many failed attempts. Try again in {wait} minute(s).")
+        if not verify_password(password, self.stored_hash or ""):
+            with self._lock:
+                count, since = self._failures.get(client, (0, now))
+                if now - since >= LOGIN_LOCK_SECONDS:
+                    count, since = 0, now
+                self._failures[client] = (count + 1, since if count else now)
+            logger.warning("%s admin login failed", client)
+            # 403, not 401: 401 means "access token wrong" to the UI.
+            raise ApiError(HTTPStatus.FORBIDDEN, "Wrong admin password.")
+        session = secrets.token_urlsafe(32)
+        with self._lock:
+            self._failures.pop(client, None)
+            self._sessions = {k: v for k, v in self._sessions.items() if v > now}
+            self._sessions[session] = now + ADMIN_SESSION_SECONDS
+        logger.info("%s admin login", client)
+        return session
+
+    def logout(self, session: str) -> None:
+        with self._lock:
+            self._sessions.pop(session, None)
+
+    def is_admin(self, session: str) -> bool:
+        if not self.enabled:
+            return True
+        if not session:
+            return False
+        with self._lock:
+            for known, expires in self._sessions.items():
+                if hmac.compare_digest(known.encode("utf-8", "replace"),
+                                       session.encode("utf-8", "replace")):
+                    return expires > time.time()
+        return False
+
+
 class MarksmanServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: Tuple[str, int], store: Store, token: Optional[str],
                  hostnames: Iterable[str] = (), cert: Optional[str] = None,
-                 key: Optional[str] = None) -> None:
+                 key: Optional[str] = None, admin_hash: Optional[str] = None) -> None:
         self.store = store
         self.token = token
+        self.admin = AdminAuth(admin_hash)
         self.hostnames = frozenset(h.strip().lower() for h in hostnames if h.strip())
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
@@ -751,6 +864,13 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(supplied.encode("utf-8", "replace"),
                                    expected.encode("utf-8", "replace"))
 
+    def _is_admin(self) -> bool:
+        return self.server.admin.is_admin(self.headers.get(ADMIN_HEADER, ""))
+
+    def _require_admin(self) -> None:
+        if not self._is_admin():
+            raise ApiError(HTTPStatus.FORBIDDEN, "Admin login required to edit.")
+
     # -- dispatch -----------------------------------------------------------
 
     def do_GET(self) -> None:
@@ -798,6 +918,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 self._send_json(store.list(**list_params(query)))
             elif method == "POST":
+                self._require_admin()
                 self._send_json(store.create(self._read_json()), HTTPStatus.CREATED)
             else:
                 raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
@@ -808,8 +929,10 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 self._send_json(store.get(bid))
             elif method == "PUT":
+                self._require_admin()
                 self._send_json(store.update(bid, self._read_json()))
             elif method == "DELETE":
+                self._require_admin()
                 store.delete(bid)
                 self._send_json({"status": "deleted"})
             else:
@@ -819,8 +942,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             bid = int(m.group(1))
             if method == "PUT":
+                self._require_admin()
                 self._send_json(store.set_icon(bid, self._read_json()))
             elif method == "DELETE":
+                self._require_admin()
                 self._send_json(store.clear_icon(bid))
             else:
                 raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
@@ -834,6 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(store.tags())
             return
         if path == "/api/import" and method == "POST":
+            self._require_admin()
             body = self._read_json()
             content = body.get("content")
             if not isinstance(content, str):
@@ -847,7 +973,18 @@ class Handler(BaseHTTPRequestHandler):
                              disposition=f'attachment; filename="{name}"')
             return
         if path == "/api/info" and method == "GET":
-            self._send_json({"version": __version__, "search": "fts5" if store.has_fts else "like"})
+            self._send_json({"version": __version__, "search": "fts5" if store.has_fts else "like",
+                             "admin_enabled": self.server.admin.enabled,
+                             "can_edit": self._is_admin()})
+            return
+        if path == "/api/admin/login" and method == "POST":
+            session = self.server.admin.login(self._read_json().get("password"),
+                                              self.client_address[0])
+            self._send_json({"session": session, "expires_in": ADMIN_SESSION_SECONDS})
+            return
+        if path == "/api/admin/logout" and method == "POST":
+            self.server.admin.logout(self.headers.get(ADMIN_HEADER, ""))
+            self._send_json({"status": "logged out"})
             return
         raise ApiError(HTTPStatus.NOT_FOUND, "Not found.")
 
@@ -1007,7 +1144,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="TLS certificate (PEM) for HTTPS (env MARKSMAN_CERT)")
     p.add_argument("--key", default=env("MARKSMAN_KEY"),
                    help="private key for --cert, if not in the same file (env MARKSMAN_KEY)")
+    p.add_argument("--hash-password", action="store_true",
+                   help="read an admin password from stdin, print its hash for "
+                        f"MARKSMAN_ADMIN_HASH and exit (at least {MIN_ADMIN_PASSWORD} characters)")
     args = p.parse_args(argv)
+    # Only from the environment: a hash in the process list helps guessing offline.
+    args.admin_hash = env("MARKSMAN_ADMIN_HASH") or None
     if args.key and not args.cert:
         p.error("--key needs --cert")
     return args
@@ -1016,6 +1158,21 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args(argv)
+    if args.hash_password:
+        password = sys.stdin.readline().rstrip("\r\n")
+        if len(password) < MIN_ADMIN_PASSWORD:
+            print(f"The admin password needs at least {MIN_ADMIN_PASSWORD} characters.",
+                  file=sys.stderr)
+            sys.exit(1)
+        if len(password) > MAX_ADMIN_PASSWORD:
+            print("The admin password is too long.", file=sys.stderr)
+            sys.exit(1)
+        print(hash_password(password))
+        return
+    if args.admin_hash and _parse_hash(args.admin_hash) is None:
+        print("MARKSMAN_ADMIN_HASH is not a valid hash (python3 server.py --hash-password).",
+              file=sys.stderr)
+        sys.exit(2)
     store = Store(os.path.abspath(args.db))
     if args.no_token:
         token = None
@@ -1025,7 +1182,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         token = load_or_create_token(os.path.join(os.path.dirname(store.path), "marksman.token"))
     try:
         server = MarksmanServer((args.host, args.port), store, token, args.hostname,
-                                args.cert, args.key)
+                                args.cert, args.key, args.admin_hash)
     except (OSError, ssl.SSLError) as e:
         print(f"Cannot start on {args.host}:{args.port}: {e}", file=sys.stderr)
         sys.exit(2)
@@ -1038,6 +1195,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(f"Open: {url}#token={token}", flush=True)
     else:
         print(f"Open: {url}  (no access token: protect it otherwise)", flush=True)
+    print("Admin mode: " + ("on (editing needs the admin password)" if server.admin.enabled
+                             else "off (everyone with access may edit)"), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
