@@ -80,28 +80,13 @@ Needs neither Git nor network. The database is not touched. Details:
 When Marksman is reachable from the network, use HTTPS (`--cert`/`--key` or a
 reverse proxy) and set `--hostname` to the public name.
 
-## Docker
+## Upgrading from 1.x
 
-```bash
-docker compose up -d --build
-docker compose logs marksman   # shows the address with the token
-```
-
-Data (database and token) lives in the volume `marksman-data`. The port is
-bound to `127.0.0.1` by default; see `docker-compose.yml` to change it.
-
-### Upgrading from 1.x
-
-The database is migrated automatically. Icons from the old Google favicon
-service are dropped (re-import your browser bookmarks to get their icons, or
-upload them). With Docker, copy the old database into the volume once:
-
-```bash
-docker compose up -d --build
-docker compose cp ./marksman.db marksman:/app/data/marksman.db
-docker compose exec -u 0 marksman chown marksman /app/data/marksman.db
-docker compose restart marksman
-```
+Apply `updates/update_0001.py` in the Marksman folder (see "Updates" above).
+The database stays where it is and is migrated on the next start. Icons from
+the old Google favicon service are dropped (re-import your browser bookmarks
+to get their icons, or upload them). FastAPI, Uvicorn and aiosqlite are no
+longer needed and can be uninstalled.
 
 ## Development
 

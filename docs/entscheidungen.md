@@ -34,7 +34,7 @@ Oberfläche zeigt sie per `<img>` (dort laufen keine Skripte).
 jede Webseite im Browser konnte alle Lesezeichen lesen, ändern und löschen.
 Jetzt:
 
-- Standardbindung `127.0.0.1`; Docker veröffentlicht nur auf `127.0.0.1`.
+- Standardbindung `127.0.0.1`; ins Netz nur ausdrücklich (`--host`), dann mit HTTPS.
 - Token im Kopf `X-Marksman-Token` (kein Cookie, also kein CSRF), beim ersten
   Start erzeugt und neben der Datenbank abgelegt (Rechte `0600`), damit die
   Adresse über Neustarts gleich bleibt. Abschaltbar nur ausdrücklich

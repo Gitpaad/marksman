@@ -51,7 +51,7 @@ Hinweise auf andere (private) Projekte. Beispiele nutzen `example.com`.
 
 ## Wo die Wahrheit steht
 
-- Bedienung, Start, Dienst, Docker: `README.md`
+- Bedienung, Start, Dienst, Update: `README.md`
 - Start- und Dienstskripte: `start-web.sh`, `dienst-einrichten.sh`,
   `dienst-stoppen.sh` (Tests `tests/test_skripte.py`)
 - Update-Skripte: Werkzeug `tools/update_skript.py`, Skripte und Bedienung
