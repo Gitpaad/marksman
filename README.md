@@ -37,15 +37,15 @@ Runs as a systemd user service: keeps running after logout and starts again
 after a reboot (linger).
 
 ```bash
-./dienst-einrichten.sh     # asks for the access token (empty: generate one)
-./dienst-stoppen.sh        # stop; --entfernen also removes service and token file
+./service-install.sh     # asks for the access token (empty: generate one)
+./service-stop.sh        # stop; --remove also deletes the unit file and token file
 ```
 
 Run both as the user the service should run as, not as root. Options
-(`./dienst-einrichten.sh --hilfe`): `--host`, `--port`, `--hostname`,
-`--datenbank`, `--zertifikat`/`--schluessel` (HTTPS), `--token-datei`.
+(`./service-install.sh --help`): `--host`, `--port`, `--hostname`,
+`--db`, `--cert`/`--key` (HTTPS), `--token-file`.
 A second call keeps the previous settings and token. The token is never passed
-as an argument; it lives in `~/.config/marksman/dienst.env` (`0600`).
+as an argument; it lives in `~/.config/marksman/service.env` (`0600`).
 
 Status and log: `systemctl --user status marksman`,
 `journalctl --user -u marksman -f`.
@@ -57,13 +57,13 @@ file with all changes. Copy it to the machine (or paste it), then in the
 Marksman folder:
 
 ```bash
-python3 update_NNNN.py --pruefen    # check only
-python3 update_NNNN.py              # apply (with backup, --zurueck to undo)
+python3 update_NNNN.py --check      # check only
+python3 update_NNNN.py              # apply (with backup, --undo to undo)
 systemctl --user restart marksman   # if the service runs
 ```
 
 Needs neither Git nor network. The database is not touched. Details:
-`updates/LIESMICH.md`.
+`updates/README.md`.
 
 ## Server options
 
@@ -94,4 +94,4 @@ longer needed and can be uninstalled.
 python3 -m unittest discover -s tests -t .
 ```
 
-See `AGENTS.md` for project rules and `docs/entscheidungen.md` for design decisions.
+See `AGENTS.md` for project rules and `docs/decisions.md` for design decisions.

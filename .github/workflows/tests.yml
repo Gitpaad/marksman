@@ -35,4 +35,4 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git fetch --no-tags origin "${{ github.base_ref }}"
-          python tools/update_skript.py --pruefen --von "$(git merge-base FETCH_HEAD HEAD)"
+          python tools/update_script.py --check --from "$(git merge-base FETCH_HEAD HEAD)"

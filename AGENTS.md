@@ -1,88 +1,87 @@
-# Projektkontext
+# Project context
 
-Marksman ist ein selbst gehosteter Lesezeichen-Manager: Lesezeichen mit Tags,
-Volltextsuche, Favoriten, Import (Browser-HTML, eigener JSON-Export) und
-Export (JSON mit Icons). Backend `server.py` (ein Prozess, SQLite),
-Oberfläche unter `static/`.
+Marksman is a self-hosted bookmark manager: bookmarks with tags, full-text
+search, favourites, import (browser HTML, own JSON export) and export (JSON
+with icons). Backend `server.py` (one process, SQLite), UI under `static/`.
 
-Die Programmversion steht in `server.py` (`__version__`).
+The program version is in `server.py` (`__version__`).
 
-Das Repository ist öffentlich. In Code, Commits, Issues, PRs und Doku stehen
-keine persönlichen Daten, keine internen Namen, Hosts, Adressen, Tokens oder
-Hinweise auf andere (private) Projekte. Beispiele nutzen `example.com`.
+The repository is public. Code, commits, issues, PRs and docs contain no
+personal data, no internal names, hosts, addresses, tokens or references to
+other (private) projects. Examples use `example.com`. Everything is written in
+English.
 
-## Grenzen
+## Boundaries
 
-- Python 3.9+ und nur die Standardbibliothek (`http.server`, `sqlite3`,
-  `json`, `html.parser`, `hmac`, `secrets`, `unittest`). Keine Fremdpakete,
-  kein `pip install`, kein Build-Schritt. Eine neue Abhängigkeit nur mit
-  Begründung in `docs/entscheidungen.md`.
-- Keine Anfragen an fremde Dienste, weder vom Server noch aus dem Browser:
-  kein Google (Favicon-Dienst, Fonts), kein CDN, keine Analyse. Icons kommen
-  aus dem Import (`ICON=` der Browser-Exporte) oder werden hochgeladen;
-  sonst zeichnet die Oberfläche ein Buchstaben-Icon. Der Server holt keine
-  URLs ab (kein SSRF).
-- Die Oberfläche lädt nur eigene Dateien. CSP ohne `unsafe-inline`: kein
-  Inline-Skript, keine `onclick`-Attribute, kein `style=` im HTML; Ereignisse
-  über `addEventListener`. Daten aus der API nie per `innerHTML` einsetzen,
-  sondern über `textContent`/DOM-Knoten.
-- Zugriff nur mit Zugangstoken (Kopf `X-Marksman-Token`), Vergleich mit
-  `hmac.compare_digest`. Schreibende Anfragen nur als `application/json`
-  mit eigenem `Origin`; der `Host`-Kopf wird geprüft (DNS-Rebinding). Kein
-  CORS. Standardbindung `127.0.0.1`.
-- URLs nur mit `http`, `https`, `ftp` oder `mailto`. Hochgeladene Icons
-  werden am Inhalt (Magic Bytes) geprüft, nicht an der Endung; Grösse
-  begrenzt. SVG wird mit eigener, sandboxender CSP ausgeliefert.
-- Jede Eingabe hat eine Obergrenze (Anfragegrösse, Feldlängen, `limit`).
-  SQL nur mit Platzhaltern; Suchbegriffe für FTS5 werden gequotet.
-- Bestehende Datenbanken bleiben lesbar: Schemaänderungen als Migration in
-  `Store._migrate` (Spalte prüfen, dann `ALTER TABLE`), nie Daten verwerfen.
-- Start und Betrieb über die Skripte im Wurzelverzeichnis: `start-web.sh`
-  (Vordergrund, öffnet den Browser), `dienst-einrichten.sh` /
-  `dienst-stoppen.sh` (systemd-User-Dienst mit Linger). Das Token nie als
-  Argument (Prozessliste), nur über Umgebung bzw. die Datei
-  `~/.config/marksman/dienst.env` (`0600`); die Startmeldung mit Token nicht
-  ins Journal (`StandardOutput=null`).
-- Jeder PR bringt ein Update-Skript mit (eine Datei, Kopieren und Einfügen
-  statt Git): nach dem letzten Commit `git fetch origin main` und
-  `python3 tools/update_skript.py`, dann `updates/update_NNNN.py` committen;
-  nach weiteren Commits neu erzeugen (gleiche Nummer). Die CI prüft es
-  (`--pruefen`). Siehe `updates/LIESMICH.md`.
+- Python 3.9+ and the standard library only (`http.server`, `sqlite3`,
+  `json`, `html.parser`, `hmac`, `secrets`, `unittest`). No third-party
+  packages, no `pip install`, no build step. A new dependency only with a
+  reason in `docs/decisions.md`.
+- No requests to third-party services, neither from the server nor from the
+  browser: no Google (favicon service, fonts), no CDN, no analytics. Icons
+  come from the import (`ICON=` of browser exports) or are uploaded;
+  otherwise the UI draws a letter icon. The server never fetches URLs (no
+  SSRF).
+- The UI loads only its own files. CSP without `unsafe-inline`: no inline
+  script, no `onclick` attributes, no `style=` in the HTML; events via
+  `addEventListener`. Never insert API data via `innerHTML`, only via
+  `textContent`/DOM nodes.
+- Access only with the access token (header `X-Marksman-Token`), compared
+  with `hmac.compare_digest`. Writing requests only as `application/json`
+  with our own `Origin`; the `Host` header is checked (DNS rebinding). No
+  CORS. Default bind address `127.0.0.1`.
+- URLs only with `http`, `https`, `ftp` or `mailto`. Uploaded icons are
+  checked by content (magic bytes), not by extension; size limited. SVG is
+  served with its own sandboxing CSP.
+- Every input has an upper limit (request size, field lengths, `limit`).
+  SQL only with placeholders; search terms for FTS5 are quoted.
+- Existing databases stay readable: schema changes as a migration in
+  `Store._migrate` (check the column, then `ALTER TABLE`), never discard data.
+- Start and operation via the scripts in the root folder: `start-web.sh`
+  (foreground, opens the browser), `service-install.sh` / `service-stop.sh`
+  (systemd user service with linger). Never pass the token as an argument
+  (process list), only via the environment or the file
+  `~/.config/marksman/service.env` (`0600`); the start message with the token
+  stays out of the journal (`StandardOutput=null`).
+- Every PR ships an update script (one file, copy and paste instead of Git):
+  after the last commit run `git fetch origin main` and
+  `python3 tools/update_script.py`, then commit `updates/update_NNNN.py`;
+  regenerate after further commits (same number). CI checks it (`--check`).
+  See `updates/README.md`.
 
-## Wo die Wahrheit steht
+## Where the truth is
 
-- Bedienung, Start, Dienst, Update: `README.md`
-- Start- und Dienstskripte: `start-web.sh`, `dienst-einrichten.sh`,
-  `dienst-stoppen.sh` (Tests `tests/test_skripte.py`)
-- Update-Skripte: Werkzeug `tools/update_skript.py`, Skripte und Bedienung
-  `updates/` (Tests `tests/test_update_skript.py`)
-- Warum es so ist: `docs/entscheidungen.md`
-- Server, API, Schema, Sicherheitsprüfungen: `server.py`
-- Oberfläche: `static/index.html`, `static/app.js`, `static/style.css`
+- Usage, start, service, update: `README.md`
+- Start and service scripts: `start-web.sh`, `service-install.sh`,
+  `service-stop.sh` (tests `tests/test_scripts.py`)
+- Update scripts: tool `tools/update_script.py`, scripts and usage `updates/`
+  (tests `tests/test_update_script.py`)
+- Why it is the way it is: `docs/decisions.md`
+- Server, API, schema, security checks: `server.py`
+- UI: `static/index.html`, `static/app.js`, `static/style.css`
 - Tests: `python3 -m unittest discover -s tests -t .`
-  (`tests/test_server.py` startet den Server mit temporärer Datenbank)
-- CI: `.github/workflows/tests.yml` (Python 3.9 und aktuell)
+  (`tests/test_server.py` starts the server with a temporary database)
+- CI: `.github/workflows/tests.yml` (Python 3.9 and current)
 
-## Token sparen
+## Saving tokens
 
-Grosses Kontextfenster ist kein Budget. Diese Datei ist das
-Inhaltsverzeichnis; eine Datei wird nur geöffnet, wenn der Auftrag diese
-Stelle braucht.
+A large context window is not a budget. This file is the table of contents;
+open a file only when the task needs that place.
 
-- Erst die kleinste Stelle: Suche mit Pfad und Muster, dann nur den Treffer
-  lesen. Ganze Dateien nur unter etwa 200 Zeilen oder wenn der Auftrag die
-  Datei selbst ist.
-- Was schon im Kontext steht, nicht erneut lesen. Kein Subagent für eine
-  Frage, die eine Suche beantwortet.
-- Nur die betroffenen Tests ausführen, ohne `-v`. Bei einem Fehler nur
-  Testname und Meldung lesen.
-- Shell-Ausgaben begrenzen. Datenbanken, Exporte und `updates/update_*.py`
-  (Base64-Inhalt) nicht in den Kontext.
-- Antworten kurz: geänderte Stelle und Ergebnis. Eine Datei nicht neu
-  schreiben, um eine lokale Stelle zu ändern.
+- Smallest place first: search with path and pattern, then read only the
+  hit. Whole files only below about 200 lines or when the task is the file
+  itself.
+- Do not reread what is already in context. No subagent for a question a
+  search answers.
+- Run only the affected tests, without `-v`. On a failure read only the test
+  name and message.
+- Limit shell output. Keep databases, exports and `updates/update_*.py`
+  (Base64 content) out of the context.
+- Short answers: changed place and result. Do not rewrite a file to change a
+  local spot.
 
-## Wenn der Chat voll ist
+## When the chat is full
 
-Diese Datei liegt im nächsten Chat schon vor. Den bisherigen Verlauf
-übernimmt sie nicht. Für den letzten Auftrag einen Satz, woran
-weitergearbeitet wird, oder den offenen Diff zeigen.
+This file is already present in the next chat. It does not carry over the
+conversation. For the last task, one sentence on what is being worked on, or
+show the open diff.

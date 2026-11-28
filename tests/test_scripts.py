@@ -1,0 +1,240 @@
+"""start-web.sh, service-install.sh, service-stop.sh."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+START = ROOT / "start-web.sh"
+INSTALL = ROOT / "service-install.sh"
+STOP = ROOT / "service-stop.sh"
+SCRIPTS = (START, INSTALL, STOP)
+BASH = shutil.which("bash")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class TestScripts(unittest.TestCase):
+    def test_present_and_executable(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script.name):
+                self.assertTrue(script.is_file())
+                self.assertTrue(os.access(script, os.X_OK))
+
+    @unittest.skipUnless(BASH, "bash is missing")
+    def test_syntax(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script.name):
+                run = subprocess.run([BASH, "-n", str(script)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_token_only_via_protected_environment_file(self):
+        # 'ps' shows arguments to everyone; the token comes via the environment,
+        # from a file readable only by the user.
+        text = INSTALL.read_text(encoding="utf-8")
+        self.assertIn("EnvironmentFile=", text)
+        self.assertIn("MARKSMAN_TOKEN=", text)
+        self.assertIn('chmod 600 "$ENV_FILE"', text)
+        self.assertIn("read -rsp", text)
+        command = text.split("COMMAND=(", 1)[1].split("EXEC=", 1)[0]
+        self.assertNotIn("TOKEN", command)
+        start = START.read_text(encoding="utf-8")
+        self.assertIn('MARKSMAN_TOKEN="${TOKEN}"', start)
+        self.assertNotIn("--token", start)
+
+    def test_start_message_not_in_journal(self):
+        # The server's start message contains the token.
+        self.assertIn("StandardOutput=null", INSTALL.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(BASH, "bash is missing")
+    def test_help(self):
+        for script in (INSTALL, STOP):
+            with self.subTest(script=script.name):
+                run = subprocess.run([BASH, str(script), "--help"], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("Usage", run.stdout)
+
+    @unittest.skipUnless(BASH, "bash is missing")
+    def test_wrong_options_are_rejected(self):
+        cases = [
+            (["--token", "secret-secret-secret"], "'ps' shows arguments"),
+            (["--token=secret-secret-secret"], "'ps' shows arguments"),
+            (["--unknown"], "unknown option"),
+            (["--port"], "needs a value"),
+            (["--", "--no-token"], "not allowed"),
+            (["--", "--db", "x.db"], "its own option"),
+        ]
+        for args, message in cases:
+            with self.subTest(args=args):
+                run = subprocess.run([BASH, str(INSTALL), *args], capture_output=True,
+                                     text=True, stdin=subprocess.DEVNULL)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+
+
+@unittest.skipUnless(BASH, "bash is missing")
+class TestStartWeb(unittest.TestCase):
+    def test_starts_and_keeps_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            port = _free_port()
+            db = os.path.join(tmp, "data", "marksman.db")
+            env = dict(os.environ, MARKSMAN_IN_TERM="1", MARKSMAN_PORT=str(port),
+                       MARKSMAN_DB=db, XDG_CONFIG_HOME=os.path.join(tmp, "config"),
+                       PATH=os.environ.get("PATH", ""))
+            env.pop("DISPLAY", None)
+            process = subprocess.Popen([BASH, str(START)], env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                base = f"http://127.0.0.1:{port}"
+                deadline = time.time() + 15
+                while True:
+                    try:
+                        with opener.open(base + "/api/health", timeout=1) as r:
+                            self.assertEqual(json.load(r)["app"], "marksman")
+                        break
+                    except OSError:
+                        if time.time() > deadline or process.poll() is not None:
+                            self.fail("start-web.sh does not start")
+                        time.sleep(0.2)
+                file = Path(tmp, "data", "marksman.token")
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                token = file.read_text(encoding="utf-8").strip()
+                request = urllib.request.Request(base + "/api/tags",
+                                                 headers={"X-Marksman-Token": token})
+                with opener.open(request, timeout=2) as r:
+                    self.assertEqual(r.status, 200)
+                # Second call: detects the running server, does not start another one.
+                second = subprocess.run([BASH, str(START)], env=env, stdin=subprocess.DEVNULL,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(second.returncode, 0, second.stderr)
+                self.assertIn("already running", second.stdout)
+            finally:
+                os.killpg(process.pid, signal.SIGTERM)
+                output = process.communicate(timeout=10)[0].decode("utf-8", "replace")
+            self.assertIn(token, output)
+            self.assertIn("Address", output)
+
+
+# Stand-in for systemd: starts server.py with the environment file like the service.
+SYSTEMCTL = r"""#!/usr/bin/env bash
+[[ "$1" == "--user" ]] && shift
+pid_file="$STUB_DIR/pid"
+running() { [[ -f "$pid_file" ]] && kill -0 "$(cat "$pid_file")" 2>/dev/null; }
+stop() { if running; then kill "$(cat "$pid_file")"; sleep 0.3; fi; rm -f "$pid_file"; }
+echo "$*" >> "$STUB_DIR/calls"
+case "$1" in
+    show-environment|daemon-reload|enable|reset-failed|status) exit 0 ;;
+    restart)
+        stop
+        unit="${XDG_CONFIG_HOME}/systemd/user/marksman.service"
+        set -a; . "${XDG_CONFIG_HOME}/marksman/service.env"; set +a
+        cd "$(sed -n 's/^WorkingDirectory=//p' "$unit")"
+        nohup python3 server.py >/dev/null 2>"$STUB_DIR/stderr" &
+        echo $! > "$pid_file" ;;
+    disable) stop ;;
+    is-active) running ;;
+    *) exit 1 ;;
+esac
+"""
+LOGINCTL = "#!/usr/bin/env bash\necho yes\n"
+
+
+@unittest.skipUnless(BASH, "bash is missing")
+@unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                 "service-install.sh refuses root")
+class TestServiceFlow(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        stub = self.tmp / "bin"
+        stub.mkdir()
+        for name, text in (("systemctl", SYSTEMCTL), ("loginctl", LOGINCTL)):
+            (stub / name).write_text(text, encoding="utf-8")
+            (stub / name).chmod(0o755)
+        self.port = _free_port()
+        self.config = self.tmp / "config"
+        self.env = dict(os.environ, PATH=f"{stub}:{os.environ.get('PATH', '')}",
+                        XDG_CONFIG_HOME=str(self.config), STUB_DIR=str(self.tmp),
+                        USER=os.environ.get("USER", "test"))
+        self.env.pop("MARKSMAN_TOKEN", None)
+        self.addCleanup(self._clean_up)
+
+    def _clean_up(self):
+        subprocess.run([BASH, str(STOP)], env=self.env, capture_output=True)
+        self._tmp.cleanup()
+
+    def _run(self, script, *args, **env):
+        return subprocess.run([BASH, str(script), *args], env=dict(self.env, **env),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+
+    def _get(self, path, token=None):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
+                                         headers={"X-Marksman-Token": token} if token else {})
+        with opener.open(request, timeout=2) as r:
+            return r.status
+
+    def test_install_repeat_stop(self):
+        token = "a-long-test-token-123456"
+        db = self.tmp / "data" / "marksman.db"
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(db), MARKSMAN_TOKEN=token)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("is running", run.stdout)
+        self.assertNotIn(token, run.stdout)
+        env_file = self.config / "marksman" / "service.env"
+        unit = (self.config / "systemd" / "user" / "marksman.service").read_text(encoding="utf-8")
+        self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"MARKSMAN_TOKEN={token}", env_file.read_text(encoding="utf-8"))
+        self.assertNotIn(token, unit)
+        self.assertIn("StandardOutput=null", unit)
+        self.assertEqual(self._get("/api/tags", token), 200)
+        with self.assertRaises(urllib.error.HTTPError):
+            self._get("/api/tags")
+        self.assertTrue(db.is_file())
+
+        # Second call without options: token, port and database are kept.
+        run = self._run(INSTALL)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(str(self.port), run.stdout)
+        self.assertEqual(self._get("/api/tags", token), 200)
+
+        run = self._run(STOP)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("stopped", run.stdout)
+        with self.assertRaises(OSError):
+            self._get("/api/health")
+        self.assertTrue(env_file.exists())
+        run = self._run(STOP, "--remove")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(env_file.exists())
+        self.assertTrue(db.is_file())   # bookmarks are kept
+
+    def test_new_token_is_generated_and_shown(self):
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("New access token", run.stdout)
+        text = (self.config / "marksman" / "service.env").read_text(encoding="utf-8")
+        token = text.split("MARKSMAN_TOKEN=", 1)[1].split("\n", 1)[0]
+        self.assertGreaterEqual(len(token), 32)
+        self.assertIn(token, run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

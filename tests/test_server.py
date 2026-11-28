@@ -366,7 +366,7 @@ class TestNoThirdParty(unittest.TestCase):
                 self.assertTrue(top in stdlib or top == "__future__", n)
 
 
-@unittest.skipUnless(shutil.which("openssl"), "openssl fehlt")
+@unittest.skipUnless(shutil.which("openssl"), "openssl is missing")
 class TestTLS(unittest.TestCase):
     def test_https_with_hsts(self):
         with tempfile.TemporaryDirectory() as tmp:

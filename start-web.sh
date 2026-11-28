@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Marksman im Vordergrund starten und den Browser öffnen (zum Ausprobieren
-# oder auf dem eigenen Rechner). Als Dienst, der nach dem Abmelden und nach
-# einem Neustart weiterläuft: ./dienst-einrichten.sh
+# Start Marksman in the foreground and open the browser (to try it out or on
+# your own machine). As a service that keeps running after logout and after a
+# reboot: ./service-install.sh
 #
-# Aufruf im Terminal:  ./start-web.sh
-# Doppelklick im Dateimanager öffnet selbst ein Terminalfenster.
+# Usage in a terminal:  ./start-web.sh
+# A double click in the file manager opens a terminal window by itself.
 #
-# Das Zugangstoken liegt neben der Datenbank (marksman.token, nur für den
-# Benutzer lesbar) und bleibt über Neustarts gleich. Es geht über die Adresse
-# (#token=…) an den Browser, nie als Argument an den Server.
-# Port und Datenbank: Umgebungsvariablen MARKSMAN_PORT und MARKSMAN_DB.
+# The access token is stored next to the database (marksman.token, readable
+# only by the user) and stays the same across restarts. It goes to the
+# browser via the address (#token=...), never as an argument to the server.
+# Port and database: environment variables MARKSMAN_PORT and MARKSMAN_DB.
 
 cd "$(cd "$(dirname "$0")" && pwd)" || exit 1
 
-# Vom Dateimanager ohne Terminal gestartet: in einem Terminal neu aufmachen,
-# sonst verschwindet die Fehlermeldung sofort und der Server läuft unsichtbar.
+# Started from the file manager without a terminal: reopen in a terminal,
+# otherwise error messages vanish at once and the server runs invisibly.
 if [[ -z "${MARKSMAN_IN_TERM:-}" && ! -t 1 ]]; then
     export MARKSMAN_IN_TERM=1
     SCRIPT="$PWD/start-web.sh"
@@ -35,14 +35,14 @@ set -u
 
 PORT="${MARKSMAN_PORT:-6600}"
 DB="${MARKSMAN_DB:-$PWD/marksman.db}"
-BASIS="http://127.0.0.1:${PORT}/"
-URL="${BASIS}"
+BASE="http://127.0.0.1:${PORT}/"
+URL="${BASE}"
 export PYTHONUNBUFFERED=1
 
 pause() {
     [[ -t 0 ]] || return 0
     echo
-    echo "Fenster mit Enter schliessen."
+    echo "Press Enter to close the window."
     read -r _ || true
 }
 
@@ -51,22 +51,22 @@ if command -v python3 >/dev/null 2>&1; then
 elif command -v python >/dev/null 2>&1; then
     PYTHON=python
 else
-    echo "Python 3 wurde nicht gefunden. Bitte python3 installieren." >&2
+    echo "Python 3 not found. Please install python3." >&2
     pause
     exit 1
 fi
 if ! "$PYTHON" -c 'import sys; raise SystemExit(sys.version_info < (3, 9))'; then
-    echo "Python 3.9 oder neuer nötig ($("$PYTHON" -V 2>&1))." >&2
+    echo "Python 3.9 or newer required ($("$PYTHON" -V 2>&1))." >&2
     pause
     exit 1
 fi
 if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
-    echo "Ungültiger Port '$PORT' (MARKSMAN_PORT)." >&2
+    echo "Invalid port '$PORT' (MARKSMAN_PORT)." >&2
     pause
     exit 1
 fi
 
-port_belegt() {
+port_in_use() {
     "$PYTHON" -c "
 import socket, sys
 s = socket.socket()
@@ -80,22 +80,22 @@ finally:
 " "$PORT"
 }
 
-# Antwortet auf dem Port wirklich Marksman? Ein anderer Dienst auf dem Port
-# würde sonst im Browser geöffnet, als wäre er Marksman.
-ist_marksman() {
+# Is it really Marksman answering on the port? Otherwise another service would
+# be opened in the browser as if it were Marksman.
+is_marksman() {
     "$PYTHON" -c "
 import json, sys, urllib.request
-oeffner = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 try:
-    with oeffner.open('http://127.0.0.1:' + sys.argv[1] + '/api/health', timeout=2) as antwort:
-        daten = json.loads(antwort.read().decode('utf-8'))
+    with opener.open('http://127.0.0.1:' + sys.argv[1] + '/api/health', timeout=2) as response:
+        data = json.loads(response.read().decode('utf-8'))
 except Exception:
     raise SystemExit(1)
-raise SystemExit(0 if daten.get('app') == 'marksman' and daten.get('status') == 'ready' else 1)
+raise SystemExit(0 if data.get('app') == 'marksman' and data.get('status') == 'ready' else 1)
 " "$PORT"
 }
 
-browser_oeffnen() {
+open_browser() {
     if command -v xdg-open >/dev/null 2>&1; then
         xdg-open "$URL" >/dev/null 2>&1 || true
     elif command -v open >/dev/null 2>&1; then
@@ -103,69 +103,70 @@ browser_oeffnen() {
     fi
 }
 
-# Token: das des eingerichteten Dienstes, sonst das neben der Datenbank.
-token_lesen() {
-    local env_datei="${XDG_CONFIG_HOME:-$HOME/.config}/marksman/dienst.env"
-    local datei="$(dirname "$DB")/marksman.token"
-    if [[ -r "$env_datei" ]]; then
-        sed -n 's/^MARKSMAN_TOKEN=//p' "$env_datei" | head -n 1
-    elif [[ -r "$datei" ]]; then
-        head -n 1 "$datei" | tr -d '\r[:space:]'
+# Token: the one of the installed service, otherwise the one next to the database.
+read_token() {
+    local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/marksman/service.env"
+    local file
+    file="$(dirname "$DB")/marksman.token"
+    if [[ -r "$env_file" ]]; then
+        sed -n 's/^MARKSMAN_TOKEN=//p' "$env_file" | head -n 1
+    elif [[ -r "$file" ]]; then
+        head -n 1 "$file" | tr -d '\r[:space:]'
     fi
 }
 
-if port_belegt; then
-    if ist_marksman; then
-        TOKEN="$(token_lesen)"
-        [[ -z "$TOKEN" ]] || URL="${BASIS}#token=${TOKEN}"
-        echo "Auf Port ${PORT} läuft Marksman bereits. Browser wird geöffnet."
-        browser_oeffnen
+if port_in_use; then
+    if is_marksman; then
+        TOKEN="$(read_token)"
+        [[ -z "$TOKEN" ]] || URL="${BASE}#token=${TOKEN}"
+        echo "Marksman is already running on port ${PORT}. Opening the browser."
+        open_browser
         pause
         exit 0
     fi
-    echo "Port ${PORT} ist von einem anderen Dienst belegt. Diesen beenden oder" >&2
-    echo "Marksman mit einem anderen Port starten:" >&2
+    echo "Port ${PORT} is used by another service. Stop it or start Marksman" >&2
+    echo "on another port:" >&2
     echo "  MARKSMAN_PORT=6601 ./start-web.sh" >&2
     pause
     exit 1
 fi
 
-# Token anlegen wie der Server (load_or_create_token), damit die Adresse schon
-# vor dem Start feststeht.
+# Create the token the same way the server does (load_or_create_token), so the
+# address is known before the start.
 TOKEN="$(MARKSMAN_DB="$DB" "$PYTHON" -c "
 import os, sys
 sys.path.insert(0, os.getcwd())
 import server
-ordner = os.path.dirname(os.path.abspath(os.environ['MARKSMAN_DB']))
-os.makedirs(ordner, exist_ok=True)
-print(server.load_or_create_token(os.path.join(ordner, 'marksman.token')))
+folder = os.path.dirname(os.path.abspath(os.environ['MARKSMAN_DB']))
+os.makedirs(folder, exist_ok=True)
+print(server.load_or_create_token(os.path.join(folder, 'marksman.token')))
 ")" || {
-    echo "Das Zugangstoken konnte nicht angelegt werden." >&2
+    echo "The access token could not be created." >&2
     pause
     exit 1
 }
-URL="${BASIS}#token=${TOKEN}"
+URL="${BASE}#token=${TOKEN}"
 
 echo
 echo "Marksman"
-echo "  Adresse   : ${BASIS}"
-echo "  Token     : ${TOKEN}"
-echo "  Datenbank : ${DB}"
+echo "  Address  : ${BASE}"
+echo "  Token    : ${TOKEN}"
+echo "  Database : ${DB}"
 echo
-echo "Beenden mit Strg+C."
+echo "Stop with Ctrl+C."
 echo
 
-# Browser kurz verzögert öffnen, damit der Server Zeit zum Start hat.
-(sleep 2 && browser_oeffnen) &
+# Open the browser a little later, so the server has time to start.
+(sleep 2 && open_browser) &
 
-# Token über die Umgebung, nicht als Argument: die Prozessliste ist auf einem
-# Mehrbenutzer-Host für alle lesbar, die Umgebung eines Prozesses nicht.
-# Die Startmeldung des Servers (mit Token) steht oben schon.
+# Token via the environment, not as an argument: the process list is readable
+# by everyone on a multi-user host, the environment of a process is not.
+# The server's start message (with the token) is shown above already.
 MARKSMAN_TOKEN="${TOKEN}" MARKSMAN_DB="$DB" "$PYTHON" server.py \
     --host 127.0.0.1 --port "${PORT}" >/dev/null
 status=$?
 if [[ "$status" -ne 0 && "$status" -ne 130 ]]; then
-    echo "Start fehlgeschlagen (Ende ${status})." >&2
+    echo "Start failed (exit code ${status})." >&2
     pause
 fi
 exit "$status"

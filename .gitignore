@@ -7,4 +7,4 @@ __pycache__/
 data/
 .env
 .DS_Store
-.update-sicherung/
+.update-backup/
