@@ -4,7 +4,8 @@
 # service with linger).
 #
 # Usage (as the user the service should run as, not as root):
-#   ./service-install.sh            # asks for the access token
+#   ./service-install.sh            # asks whether to use an access token, and for it
+#   ./service-install.sh --no-token # without access token (only you on this machine)
 #   ./service-install.sh --host 0.0.0.0 --hostname bookmarks.example.com \
 #       --cert ~/marksman.pem --key ~/marksman.key
 #
@@ -28,15 +29,19 @@ CERT=""
 KEY=""
 DB=""
 TOKEN_FILE=""
+USE_TOKEN=""          # yes / no / empty: ask (terminal) or keep the previous choice
 HOSTNAMES=()
 EXTRA=()
 
 usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     cat <<'TEXT'
 
 Options:
   --token-file FILE     read the token from the first line of FILE
+  --with-token          protect with an access token (default)
+  --no-token            no access token: only if you alone use this machine, or
+                        behind a reverse proxy with its own login
   --host ADDRESS        bind address (default 127.0.0.1: local / SSH tunnel only)
   --port PORT           port (default 6600)
   --cert FILE           TLS certificate (PEM); use it when reachable from the network
@@ -45,6 +50,8 @@ Options:
   --db FILE             database (default marksman.db in the program folder)
   -- OPTIONS...         further options passed unchanged to server.py
 Token without prompt: environment variable MARKSMAN_TOKEN.
+Without --with-token/--no-token the script asks in a terminal; otherwise the
+previous choice applies (first time: with token).
 A second call keeps the previous settings unless an option changes them.
 TEXT
 }
@@ -84,7 +91,9 @@ while [[ $# -gt 0 ]]; do
         --token)
             fail "--token does not exist here: 'ps' shows arguments to every user." \
                  "Without options the script asks for the token (hidden input)." ;;
-        --token-file) need_value "$@"; TOKEN_FILE="$(absolute "$2")"; shift 2 ;;
+        --token-file) need_value "$@"; TOKEN_FILE="$(absolute "$2")"; USE_TOKEN="yes"; shift 2 ;;
+        --with-token) USE_TOKEN="yes"; shift ;;
+        --no-token) USE_TOKEN="no"; shift ;;
         --host) need_value "$@"; HOST="$2"; shift 2 ;;
         --port) need_value "$@"; PORT="$2"; shift 2 ;;
         --cert) need_value "$@"; CERT="$(absolute "$2")"; shift 2 ;;
@@ -98,9 +107,9 @@ done
 
 for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
     case "$arg" in
-        --token|--token=*|--no-token)
+        --token|--token=*)
             fail "'$arg' is not allowed here: the token comes from $ENV_FILE." ;;
-        --host|--host=*|--port|--port=*|--db|--db=*|--cert|--cert=*|--key|--key=*|--hostname|--hostname=*)
+        --no-token|--host|--host=*|--port|--port=*|--db|--db=*|--cert|--cert=*|--key|--key=*|--hostname|--hostname=*)
             fail "'$arg' not after '--': this script has its own option for it (--help)." ;;
     esac
 done
@@ -179,10 +188,55 @@ check_token() {
         "characters from A-Z a-z 0-9 . _ ~ + / = - (no spaces)."
 }
 
+# Yes / no question with default y or n; 0 means yes.
+yes_no() {
+    local answer choice="y/N"
+    [[ "$2" == "y" ]] && choice="Y/n"
+    while true; do
+        read -rp "$1 [$choice]: " answer
+        case "$(printf '%s' "${answer:-$2}" | tr '[:upper:]' '[:lower:]')" in
+            y|yes) return 0 ;;
+            n|no) return 1 ;;
+        esac
+        echo "Please answer y or n." >&2
+    done
+}
+
+case "$HOST" in
+    127.0.0.1|::1|localhost) LOCAL_ONLY=1 ;;
+    *) LOCAL_ONLY=0 ;;
+esac
+
+if [[ -z "$USE_TOKEN" && -n "${MARKSMAN_TOKEN:-}" ]]; then
+    USE_TOKEN="yes"
+fi
+if [[ -z "$USE_TOKEN" ]]; then
+    PREVIOUS_CHOICE="yes"
+    [[ "$(previous MARKSMAN_NO_TOKEN)" != "1" ]] || PREVIOUS_CHOICE="no"
+    if [[ -t 0 ]]; then
+        echo "Access token: the browser asks for it once and then remembers it."
+        echo "Without a token, every program on this machine (and with --host also"
+        echo "everyone on the network) can read and change your bookmarks."
+        if yes_no "Protect Marksman with an access token?" "${PREVIOUS_CHOICE:0:1}"; then
+            USE_TOKEN="yes"
+        else
+            USE_TOKEN="no"
+            if [[ "$LOCAL_ONLY" -eq 0 ]] && ! yes_no "Marksman is reachable from the network ($HOST). Really without token?" n; then
+                USE_TOKEN="yes"
+            fi
+        fi
+    else
+        USE_TOKEN="$PREVIOUS_CHOICE"
+    fi
+fi
+
 PREVIOUS_TOKEN="$(previous MARKSMAN_TOKEN)"
 TOKEN=""
 GENERATED=0
-if [[ -n "$TOKEN_FILE" ]]; then
+if [[ "$USE_TOKEN" == "no" ]]; then
+    # Keep a previous token in the file: switching it back on restores it.
+    TOKEN="$PREVIOUS_TOKEN"
+elif [[ -n "$TOKEN_FILE" ]]; then
     [[ -r "$TOKEN_FILE" ]] || fail "token file '$TOKEN_FILE' is not readable."
     TOKEN="$(head -n 1 "$TOKEN_FILE" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     [[ -n "$TOKEN" ]] || fail "token file '$TOKEN_FILE' is empty."
@@ -201,7 +255,7 @@ elif [[ -t 0 ]]; then
         unset SECOND
     fi
 fi
-if [[ -z "$TOKEN" ]]; then
+if [[ "$USE_TOKEN" == "yes" && -z "$TOKEN" ]]; then
     if [[ -n "$PREVIOUS_TOKEN" ]]; then
         TOKEN="$PREVIOUS_TOKEN"
     else
@@ -209,7 +263,7 @@ if [[ -z "$TOKEN" ]]; then
         GENERATED=1
     fi
 fi
-check_token "$TOKEN"
+[[ -z "$TOKEN" ]] || check_token "$TOKEN"
 
 # -- Write files ---------------------------------------------------------------
 
@@ -248,7 +302,8 @@ mkdir -p "$(dirname "$ENV_FILE")" "$(dirname "$UNIT_FILE")" "$(dirname "$DB")"
 chmod 700 "$(dirname "$ENV_FILE")"
 NEW_ENV="$(mktemp "$ENV_FILE.XXXXXX")"
 {
-    printf 'MARKSMAN_TOKEN=%s\n' "$TOKEN"
+    [[ -z "$TOKEN" ]] || printf 'MARKSMAN_TOKEN=%s\n' "$TOKEN"
+    [[ "$USE_TOKEN" == "yes" ]] || printf 'MARKSMAN_NO_TOKEN=1\n'
     printf 'MARKSMAN_HOST=%s\n' "$HOST"
     printf 'MARKSMAN_PORT=%s\n' "$PORT"
     printf 'MARKSMAN_DB=%s\n' "$DB"
@@ -348,7 +403,11 @@ echo "Service '$SERVICE' is running."
 echo "  Address      : $SCHEME://$SHOWN:$PORT/"
 echo "  Program      : $PROGRAM"
 echo "  Database     : $DB"
-echo "  Token file   : $ENV_FILE (readable only by $USER)"
+if [[ "$USE_TOKEN" == "yes" ]]; then
+    echo "  Access token : on (stored in $ENV_FILE, readable only by $USER)"
+else
+    echo "  Access token : OFF (settings in $ENV_FILE)"
+fi
 echo "  Unit file    : $UNIT_FILE"
 if [[ "$GENERATED" -eq 1 ]]; then
     echo
@@ -356,8 +415,12 @@ if [[ "$GENERATED" -eq 1 ]]; then
     echo "    $TOKEN"
 fi
 echo
-echo "  Log in       : $SCHEME://$SHOWN:$PORT/#token=<token>"
-echo "                 (the token is in $ENV_FILE, line MARKSMAN_TOKEN)"
+if [[ "$USE_TOKEN" == "yes" ]]; then
+    echo "  Log in       : $SCHEME://$SHOWN:$PORT/#token=<token> (once per browser)"
+    echo "                 (the token is in $ENV_FILE, line MARKSMAN_TOKEN)"
+else
+    echo "  Open         : $SCHEME://$SHOWN:$PORT/"
+fi
 echo "  Status       : systemctl --user status $SERVICE"
 echo "  Log          : journalctl --user -u $SERVICE -f"
 echo "  Stop         : $PROGRAM/service-stop.sh"
@@ -373,9 +436,14 @@ case "$HOST" in
             echo "  WARNING: reachable from the network, but without TLS: token and bookmarks"
             echo "  travel unencrypted. Set --cert or put a proxy with TLS in front."
         fi
+        if [[ "$USE_TOKEN" == "no" ]]; then
+            echo
+            echo "  WARNING: reachable from the network WITHOUT access token: everyone who"
+            echo "  reaches this port can read and change the bookmarks."
+        fi
         if [[ ${#HOSTNAMES[@]} -eq 0 ]]; then
             echo "  WARNING: without --hostname the service accepts any host name"
-            echo "  (DNS rebinding; the token still protects the data)."
+            echo "  (DNS rebinding)."
         fi ;;
 esac
 

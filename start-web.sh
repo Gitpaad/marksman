@@ -109,6 +109,8 @@ read_token() {
     local file
     file="$(dirname "$DB")/marksman.token"
     if [[ -r "$env_file" ]]; then
+        # Service without access token: open without #token=.
+        grep -q '^MARKSMAN_NO_TOKEN=1$' "$env_file" && return 0
         sed -n 's/^MARKSMAN_TOKEN=//p' "$env_file" | head -n 1
     elif [[ -r "$file" ]]; then
         head -n 1 "$file" | tr -d '\r[:space:]'

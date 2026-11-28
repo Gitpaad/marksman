@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import pty
+import select
 import shutil
 import signal
 import socket
@@ -76,7 +78,7 @@ class TestScripts(unittest.TestCase):
             (["--token=secret-secret-secret"], "'ps' shows arguments"),
             (["--unknown"], "unknown option"),
             (["--port"], "needs a value"),
-            (["--", "--no-token"], "not allowed"),
+            (["--", "--no-token"], "its own option"),
             (["--", "--db", "x.db"], "its own option"),
         ]
         for args, message in cases:
@@ -225,6 +227,65 @@ class TestServiceFlow(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertFalse(env_file.exists())
         self.assertTrue(db.is_file())   # bookmarks are kept
+
+    def test_without_token_and_back(self):
+        token = "a-long-test-token-123456"
+        env_file = self.config / "marksman" / "service.env"
+        run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"),
+                        MARKSMAN_TOKEN=token)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # Switched off: open without token; the previous token stays in the file.
+        run = self._run(INSTALL, "--no-token")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("Access token : OFF", run.stdout)
+        text = env_file.read_text(encoding="utf-8")
+        self.assertIn("MARKSMAN_NO_TOKEN=1", text)
+        self.assertIn(f"MARKSMAN_TOKEN={token}", text)
+        self.assertEqual(self._get("/api/tags"), 200)
+        # Without option and without terminal the previous choice applies.
+        run = self._run(INSTALL)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self._get("/api/tags"), 200)
+        # Switched on again: the same token as before.
+        run = self._run(INSTALL, "--with-token")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("MARKSMAN_NO_TOKEN", env_file.read_text(encoding="utf-8"))
+        with self.assertRaises(urllib.error.HTTPError):
+            self._get("/api/tags")
+        self.assertEqual(self._get("/api/tags", token), 200)
+
+    def test_asks_in_terminal(self):
+        """In a terminal the script asks whether to use a token; 'n' switches it off."""
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [BASH, str(INSTALL), "--port", str(self.port), "--db", str(self.tmp / "m.db")],
+            env=self.env, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        os.close(slave)
+        output = b""
+        answered = False
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.5)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            if not answered and b"access token? [Y/n]" in output:
+                os.write(master, b"n\n")
+                answered = True
+            if process.poll() is not None and not ready:
+                break
+        os.close(master)
+        process.wait(timeout=10)
+        text = output.decode("utf-8", "replace")
+        self.assertTrue(answered, text)
+        self.assertEqual(process.returncode, 0, text)
+        self.assertIn("Access token : OFF", text)
+        self.assertEqual(self._get("/api/tags"), 200)
 
     def test_new_token_is_generated_and_shown(self):
         run = self._run(INSTALL, "--port", str(self.port), "--db", str(self.tmp / "m.db"))

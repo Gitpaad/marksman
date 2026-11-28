@@ -37,13 +37,20 @@ Runs as a systemd user service: keeps running after logout and starts again
 after a reboot (linger).
 
 ```bash
-./service-install.sh     # asks for the access token (empty: generate one)
+./service-install.sh     # asks whether to use an access token, and for it
 ./service-stop.sh        # stop; --remove also deletes the unit file and token file
 ```
 
 Run both as the user the service should run as, not as root. Options
 (`./service-install.sh --help`): `--host`, `--port`, `--hostname`,
-`--db`, `--cert`/`--key` (HTTPS), `--token-file`.
+`--db`, `--cert`/`--key` (HTTPS), `--token-file`, `--with-token`/`--no-token`.
+
+The access token is entered once per browser, which then remembers it. The
+install script asks whether you want one (default: yes). Without a token every
+program on the machine (and, with `--host`, everyone on the network) can read
+and change the bookmarks; turn it off only if you alone use the machine or a
+reverse proxy with its own login is in front. Turning it on again restores
+the previous token.
 A second call keeps the previous settings and token. The token is never passed
 as an argument; it lives in `~/.config/marksman/service.env` (`0600`).
 

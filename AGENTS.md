@@ -39,7 +39,8 @@ English.
   `Store._migrate` (check the column, then `ALTER TABLE`), never discard data.
 - Start and operation via the scripts in the root folder: `start-web.sh`
   (foreground, opens the browser), `service-install.sh` / `service-stop.sh`
-  (systemd user service with linger). Never pass the token as an argument
+  (systemd user service with linger; asks whether to use a token,
+  `--with-token`/`--no-token`). Never pass the token as an argument
   (process list), only via the environment or the file
   `~/.config/marksman/service.env` (`0600`); the start message with the token
   stays out of the journal (`StandardOutput=null`).
