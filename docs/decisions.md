@@ -19,9 +19,8 @@ to Google, and without network there were no icons. Now:
 - Icons can be uploaded per bookmark.
 - Otherwise the UI shows a coloured initial letter.
 
-The server deliberately does not fetch favicons from the target sites: that
-would be a request to arbitrary user-chosen addresses (SSRF) and would reveal
-the bookmarks to those sites.
+Since 2.1 the server can also fetch the icon from the bookmarked website
+itself (see "Icons from the websites" below); still never via a third party.
 
 Icons live in the table `icons` (BLOB, deduplicated by SHA-256); the content
 is recognised by its magic bytes. SVG is allowed; the server delivers icons
@@ -99,3 +98,38 @@ The name of the tool is a server setting (table `settings`, key `name`) that
 the admin changes in the web page; everyone sees it. It is plain text (at most
 60 characters, no control characters) and reaches the page only via
 `textContent`.
+
+## Large view, pictures and logo (2.1)
+
+A third view shows bigger cards with a picture on top and the description
+below. The picture is separate from the icon (column `image_id`): a wide logo
+or a screenshot fits there, an icon would look lost. Without a picture the
+card shows the icon. Pictures and the logo of the tool may have 1 MB (icons
+256 KB); all are stored in the table `icons`, deduplicated, and are removed
+when nothing refers to them any more. The logo is the setting `logo_id`; it
+replaces 🔖 in the header and the icon in the browser tab.
+
+## Icons from the websites (2.1)
+
+Asked for explicitly: the admin can fetch the missing icons with a button, and
+a newly added bookmark gets its icon the same way in the background. The
+server opens the page, reads `<link rel="icon">` / `apple-touch-icon` (largest
+first) and falls back to `/favicon.ico`.
+
+This is a request from the server to an address the admin chose, so:
+
+- only the admin triggers it (button, or adding a bookmark);
+- only `http`/`https`; the host is resolved once and the connection goes to
+  that checked IP address (no second lookup, no DNS rebinding in between);
+- refused: loopback (this machine), link-local (cloud metadata such as
+  169.254.169.254), unspecified, multicast and reserved addresses; private
+  networks stay allowed, because intranet sites are typical bookmarks;
+- at most 1 MB of HTML, 256 KB per icon, 8 s per request, 4 redirects, no
+  cookies, no proxy, certificates are verified;
+- only content that sniffs as an image is stored, and only for bookmarks
+  that still have no icon: an icon set by hand is never replaced;
+- `--no-fetch` (`MARKSMAN_NO_FETCH=1`) switches it off completely, e.g. for a
+  server that must not make outgoing requests.
+
+The website learns the address of the Marksman server and that someone keeps
+a bookmark of it; that is the price of the feature.

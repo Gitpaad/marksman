@@ -19,9 +19,16 @@ English.
   reason in `docs/decisions.md`.
 - No requests to third-party services, neither from the server nor from the
   browser: no Google (favicon service, fonts), no CDN, no analytics. Icons
-  come from the import (`ICON=` of browser exports) or are uploaded;
-  otherwise the UI draws a letter icon. The server never fetches URLs (no
-  SSRF).
+  come from the import (`ICON=` of browser exports), are uploaded, or are
+  fetched from the bookmarked website itself (never via a third party);
+  otherwise the UI draws a letter icon.
+- Fetching from websites only in `find_icon`/`fetch_url` (`server.py`):
+  started by the admin button or when a bookmark is added, in background
+  workers, only `http`/`https`, connection pinned to the checked IP address
+  (`fetch_ip_allowed`: no loopback, link-local, multicast or reserved
+  addresses), size and time limits, only content that sniffs as an image is
+  stored, and only for bookmarks without an icon. `--no-fetch` switches it
+  off; tests never reach the internet (`fetch_icons=False`, local sites).
 - The UI loads only its own files. CSP without `unsafe-inline`: no inline
   script, no `onclick` attributes, no `style=` in the HTML; events via
   `addEventListener`. Never insert API data via `innerHTML`, only via
@@ -65,9 +72,9 @@ English.
   (tests `tests/test_update_script.py`)
 - Why it is the way it is: `docs/decisions.md`
 - Server, API, schema, security checks: `server.py`
-- UI: `static/index.html`, `static/app.js`, `static/style.css` (tile view
-  default, list view per browser; name of the tool from `/api/info`, changed
-  via `PUT /api/settings`)
+- UI: `static/index.html`, `static/app.js`, `static/style.css` (views tiles
+  (default), large cards with picture and description, list; per browser.
+  Name and logo of the tool from `/api/info`, changed via `PUT /api/settings`)
 - Tests: `python3 -m unittest discover -s tests -t .`
   (`tests/test_server.py` starts the server with a temporary database)
 - CI: `.github/workflows/tests.yml` (Python 3.9 and current)

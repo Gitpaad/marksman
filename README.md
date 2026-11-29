@@ -5,12 +5,14 @@ Python standard library only — no dependencies, no third-party requests.
 
 ## Features
 
-- 🔲 Tile view (default): every bookmark is a big button with icon and title;
-  switch to the list view with ☰ (remembered per browser)
+- 🔲 Three views, remembered per browser: tiles (default, icon and title),
+  large cards (picture, title and description) and list
 - 📂 Organize bookmarks with tags (exact tag filter, combinable with search and ⭐)
 - 🔍 Full-text search across titles, URLs, descriptions, tags (SQLite FTS5, prefix match)
-- 🖼 Icons without Google: kept from browser imports, uploadable per bookmark
+- 🖼 Icons without Google: kept from browser imports, fetched from the website
+  itself (automatically when adding, or with one button for all), or uploaded
   (PNG, JPEG, GIF, WebP, ICO, SVG ≤ 256 KB); otherwise a coloured letter
+- 🏞 A picture per bookmark for the large view (e.g. a wide logo, ≤ 1 MB)
 - 📥 Import browser HTML (Chrome/Firefox/Edge/Safari export, incl. icons, tags, dates)
   and Marksman JSON
 - 📤 Export to JSON (with icons) — a complete backup that can be imported again
@@ -18,7 +20,7 @@ Python standard library only — no dependencies, no third-party requests.
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
 - 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
-- ⚙️ The admin can rename the tool (header and browser tab)
+- ⚙️ The admin can rename the tool and replace its logo (header and browser tab)
 
 ## Quick Start
 
@@ -66,8 +68,12 @@ Status and log: `systemctl --user status marksman`,
 
 With an admin password set, everyone with access can view, search and export,
 but only the admin can add, edit, star and delete bookmarks, upload icons and
-import, and rename the tool (⚙️ → "Name of the tool"; empty restores
-"Marksman"). The admin logs in with the button **🔒 Admin** in the web page; the
+import, and change the name and logo of the tool (⚙️; an empty name restores
+"Marksman", "Remove logo" restores 🔖). Also under ⚙️: **Fetch missing icons**
+— the server briefly opens every bookmark without an icon and takes the icon
+of the website; newly added bookmarks get their icon this way automatically.
+Icons set by hand are never replaced. Addresses on the server itself and
+link-local addresses are never contacted; `--no-fetch` switches fetching off. The admin logs in with the button **🔒 Admin** in the web page; the
 login lasts 12 hours and ends when the browser tab is closed. After 5 wrong
 passwords from one address, login is blocked for 5 minutes.
 
@@ -107,6 +113,7 @@ Needs neither Git nor network. The database is not touched. Details:
 | `--no-token` | `MARKSMAN_NO_TOKEN=1` | off — only behind a reverse proxy with its own login |
 | `--hostname` | `MARKSMAN_HOSTNAMES` (comma separated) | any name when not bound to localhost |
 | `--cert`, `--key` | `MARKSMAN_CERT`, `MARKSMAN_KEY` | off — HTTPS with your own certificate (PEM) |
+| `--no-fetch` | `MARKSMAN_NO_FETCH=1` | off — never fetch icons from the websites |
 | — | `MARKSMAN_ADMIN_HASH` | off — admin mode (hash from `--hash-password`; environment only) |
 
 When Marksman is reachable from the network, use HTTPS (`--cert`/`--key` or a

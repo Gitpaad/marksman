@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import http.server
 import json
 import logging
 import os
@@ -41,13 +42,15 @@ ADMIN_HASH = server.hash_password(ADMIN_PASSWORD, iterations=1000)
 class ServerTestCase(unittest.TestCase):
     token = TOKEN
     admin_hash = None
+    fetch_icons = False          # no network in tests; TestFetchIcons uses a local site
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = os.path.join(self.tmp.name, "marksman.db")
         self.httpd = server.MarksmanServer(("127.0.0.1", 0), server.Store(self.db), self.token,
-                                           admin_hash=self.admin_hash)
+                                           admin_hash=self.admin_hash,
+                                           fetch_icons=self.fetch_icons)
         self.port = self.httpd.server_address[1]
         thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         thread.start()
@@ -336,6 +339,7 @@ class TestMigration(unittest.TestCase):
             conn.close()
             store = server.Store(path)
             listed = store.list("", "b", False, 1, 50)
+            self.assertIsNone(listed["bookmarks"][0]["image_id"])     # 2.1 column added
             self.assertEqual(listed["total"], 1)
             self.assertEqual(listed["bookmarks"][0]["tags"], "a,b")
             conn = sqlite3.connect(path)
@@ -491,7 +495,7 @@ class TestAdmin(ServerTestCase):
         _, body, _ = self.login()
         admin = {"X-Marksman-Admin": body["session"]}
         status, r, _ = self.call("PUT", "/api/settings", {"name": "  Team \t Links  "}, headers=admin)
-        self.assertEqual((status, r), (200, {"name": "Team Links"}))
+        self.assertEqual((status, r), (200, {"name": "Team Links", "logo_id": None}))
         _, info, _ = self.call("GET", "/api/info")          # viewers see the new name
         self.assertEqual(info["name"], "Team Links")
         self.assertEqual(server.Store(self.db).name(), "Team Links")   # stored in the database
@@ -544,6 +548,252 @@ class TestPasswordHash(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(run.returncode, 2)
         self.assertIn("MARKSMAN_ADMIN_HASH", run.stderr)
+
+
+def _png_data_url(extra: int = 0) -> str:
+    """Valid PNG header followed by padding: sniffed as PNG, size controllable."""
+    return "data:image/png;base64," + base64.b64encode(PNG + b"\0" * extra).decode()
+
+
+class TestPicturesAndLogo(ServerTestCase):
+    admin_hash = ADMIN_HASH
+
+    def setUp(self):
+        super().setUp()
+        _, body, _ = self.call("POST", "/api/admin/login", {"password": ADMIN_PASSWORD})
+        self.admin = {"X-Marksman-Admin": body["session"]}
+
+    def icons_in_db(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM icons").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_picture_for_large_view(self):
+        status, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"},
+                                 headers=self.admin)
+        self.assertIsNone(b["image_id"])
+        # Viewers may not set it.
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/image", {"data": PNG_URL})
+        self.assertEqual(status, 403)
+        # Pictures may be larger than icons (1 MB instead of 256 KB).
+        big = _png_data_url(500 * 1024)
+        status, err, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": big},
+                                   headers=self.admin)
+        self.assertEqual(status, 413, err)
+        status, upd, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/image", {"data": big},
+                                   headers=self.admin)
+        self.assertEqual(status, 200, upd)
+        self.assertIsNotNone(upd["image_id"])
+        self.assertIsNone(upd["icon_id"])
+        status, data, headers = self.call("GET", f"/api/icons/{upd['image_id']}")
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/png"))
+        status, err, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/image",
+                                   {"data": _png_data_url(server.MAX_IMAGE_BYTES)},
+                                   headers=self.admin)
+        self.assertEqual(status, 413)
+        self.assertIn("Picture", err["error"])
+        html = "data:image/png;base64," + base64.b64encode(b"<html>").decode()
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/image", {"data": html},
+                                 headers=self.admin)
+        self.assertEqual(status, 415)
+        # Removing the picture removes the stored data.
+        status, cleared, _ = self.call("DELETE", f"/api/bookmarks/{b['id']}/image", headers=self.admin)
+        self.assertIsNone(cleared["image_id"])
+        self.assertEqual(self.icons_in_db(), 0)
+        status, _, _ = self.call("PUT", "/api/bookmarks/1/other", {"data": PNG_URL}, headers=self.admin)
+        self.assertEqual(status, 404)
+
+    def test_logo(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertIsNone(info["logo_id"])
+        status, _, _ = self.call("PUT", "/api/settings", {"logo": PNG_URL})
+        self.assertEqual(status, 403)
+        status, r, _ = self.call("PUT", "/api/settings", {"logo": _png_data_url(400 * 1024)},
+                                 headers=self.admin)
+        self.assertEqual(status, 200, r)
+        logo = r["logo_id"]
+        _, info, _ = self.call("GET", "/api/info")             # viewers get the logo too
+        self.assertEqual(info["logo_id"], logo)
+        status, _, _ = self.call("GET", f"/api/icons/{logo}")
+        self.assertEqual(status, 200)
+        # A bad name changes nothing, not even the logo sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"logo": None, "name": 5}, headers=self.admin)
+        self.assertEqual(status, 400)
+        self.assertEqual(server.Store(self.db).logo_id(), logo)
+        # A bad logo changes nothing, not even the name sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"logo": "nope", "name": "New"},
+                                 headers=self.admin)
+        self.assertEqual(status, 415)                       # not an image
+        self.assertEqual(server.Store(self.db).name(), "Marksman")
+        # Removing it goes back to the default logo and frees the data.
+        status, r, _ = self.call("PUT", "/api/settings", {"logo": None}, headers=self.admin)
+        self.assertEqual(r["logo_id"], None)
+        self.assertEqual(self.icons_in_db(), 0)
+
+    def test_logo_survives_cleanup_of_bookmark_pictures(self):
+        self.call("PUT", "/api/settings", {"logo": PNG_URL}, headers=self.admin)
+        _, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"}, headers=self.admin)
+        self.call("PUT", f"/api/bookmarks/{b['id']}/icon", {"data": PNG_URL}, headers=self.admin)
+        self.call("DELETE", f"/api/bookmarks/{b['id']}", headers=self.admin)
+        logo = server.Store(self.db).logo_id()
+        self.assertIsNotNone(logo)
+        status, _, _ = self.call("GET", f"/api/icons/{logo}")
+        self.assertEqual(status, 200)      # same picture as the deleted icon, still there
+
+    def test_export_import_keeps_picture(self):
+        _, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com/p"}, headers=self.admin)
+        picture = _png_data_url(10)
+        self.call("PUT", f"/api/bookmarks/{b['id']}/image", {"data": picture}, headers=self.admin)
+        _, data, _ = self.call("GET", "/api/export")
+        self.assertEqual(data["bookmarks"][0]["image"], picture)
+        self.assertIsNone(data["bookmarks"][0]["icon"])
+        self.assertNotIn("image_id", data["bookmarks"][0])
+        self.call("DELETE", f"/api/bookmarks/{b['id']}", headers=self.admin)
+        _, d, _ = self.call("POST", "/api/import", {"content": json.dumps(data)}, headers=self.admin)
+        self.assertEqual(d["imported"], 1)
+        _, lst, _ = self.call("GET", "/api/bookmarks")
+        self.assertIsNotNone(lst["bookmarks"][0]["image_id"])
+
+
+BIG_PNG = PNG + b"\0" * 7          # sniffed as PNG, different content
+ICO = b"\x00\x00\x01\x00" + b"\0" * 20
+
+
+class _Site(http.server.BaseHTTPRequestHandler):
+    """A small local website for the icon fetch tests."""
+    with_favicon = True
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        pages = {
+            "/withlink": (200, "text/html", b'<html><head><title>x</title>'
+                          b'<link rel="icon" href="/static/small.png" sizes="16x16">'
+                          b'<link rel="apple-touch-icon" href="big.png">'
+                          b'<link rel="mask-icon" href="/mask.svg"></head><body></body></html>'),
+            "/nolink": (200, "text/html; charset=utf-8", b"<html><head></head><body>hi</body></html>"),
+            "/static/small.png": (200, "image/png", PNG),
+            "/big.png": (200, "image/png", BIG_PNG),
+            "/notimage": (200, "image/png", b"<html>not an image</html>"),
+            "/badlink": (200, "text/html", b'<link rel="icon" href="/notimage">'),
+        }
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/withlink")
+            self.end_headers()
+            return
+        if self.path == "/favicon.ico" and self.with_favicon:
+            status, ctype, body = 200, "image/x-icon", ICO
+        else:
+            status, ctype, body = pages.get(self.path, (404, "text/plain", b"missing"))
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _SiteNoFavicon(_Site):
+    with_favicon = False
+
+
+class TestFetchIcons(ServerTestCase):
+    admin_hash = ADMIN_HASH
+    fetch_icons = True
+
+    def setUp(self):
+        self._allow = server.FETCH_ALLOW_LOOPBACK
+        server.FETCH_ALLOW_LOOPBACK = True          # the test sites run on 127.0.0.1
+        self.addCleanup(setattr, server, "FETCH_ALLOW_LOOPBACK", self._allow)
+        super().setUp()
+        self.site = self._serve(_Site)
+        self.site_b = self._serve(_SiteNoFavicon)
+        _, body, _ = self.call("POST", "/api/admin/login", {"password": ADMIN_PASSWORD})
+        self.admin = {"X-Marksman-Admin": body["session"]}
+
+    def _serve(self, handler):
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def wait_idle(self):
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            _, st, _ = self.call("GET", "/api/icons/fetch", headers=self.admin)
+            if not st["running"]:
+                return st
+            time.sleep(0.1)
+        self.fail("icon fetch did not finish")
+
+    def test_find_icon(self):
+        self.assertEqual(server.find_icon(self.site + "/withlink"), ("image/png", BIG_PNG))  # largest
+        self.assertEqual(server.find_icon(self.site + "/redirect"), ("image/png", BIG_PNG))
+        self.assertEqual(server.find_icon(self.site + "/nolink"), ("image/x-icon", ICO))    # /favicon.ico
+        self.assertEqual(server.find_icon(self.site + "/badlink"), ("image/x-icon", ICO))   # not an image: next
+        with self.assertRaises(server.FetchError):
+            server.find_icon(self.site_b + "/badlink")
+        with self.assertRaises(server.FetchError):
+            server.find_icon(self.site_b + "/gone")
+
+    def test_loopback_refused_by_default(self):
+        server.FETCH_ALLOW_LOOPBACK = False
+        with self.assertRaises(server.FetchError):
+            server.find_icon(self.site + "/withlink")
+
+    def test_allowed_addresses(self):
+        server.FETCH_ALLOW_LOOPBACK = False
+        for ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "169.254.169.254", "fe80::1", "0.0.0.0",
+                   "224.0.0.1", "not an ip"):
+            self.assertFalse(server.fetch_ip_allowed(ip), ip)
+        for ip in ("10.1.2.3", "192.168.1.10", "93.184.216.34", "2001:db8::1"):
+            self.assertTrue(server.fetch_ip_allowed(ip), ip)
+
+    def test_fetched_when_added(self):
+        _, b, _ = self.call("POST", "/api/bookmarks", {"url": self.site + "/withlink"}, headers=self.admin)
+        st = self.wait_idle()
+        self.assertEqual((st["found"], st["failed"]), (1, 0))
+        _, got, _ = self.call("GET", f"/api/bookmarks/{b['id']}")
+        _, data, _ = self.call("GET", f"/api/icons/{got['icon_id']}")
+        self.assertEqual(data, BIG_PNG)
+
+    def test_button_fetches_missing_icons_only(self):
+        store = self.httpd.store
+        # Bookmarks as after an import: no icons yet (store directly: no automatic fetch).
+        with_link = store.create({"url": self.site + "/withlink"})
+        manual = store.create({"url": self.site + "/nolink"})
+        store.set_icon(manual["id"], PNG_URL)                     # set by hand: stays
+        missing = store.create({"url": self.site_b + "/nolink"})  # no icon anywhere
+        # Same site twice: both get the same /favicon.ico at the same time.
+        same = [store.create({"url": self.site + f"/gone{i}"}) for i in range(4)]
+        status, _, _ = self.call("POST", "/api/icons/fetch", {})  # viewers may not
+        self.assertEqual(status, 403)
+        status, st, _ = self.call("POST", "/api/icons/fetch", {}, headers=self.admin)
+        self.assertEqual(status, 200)
+        st = self.wait_idle()
+        self.assertEqual((st["queued"], st["found"], st["failed"]), (6, 5, 1))
+        for b in same:
+            self.assertEqual(store.icon(store.get(b["id"])["icon_id"])[1], ICO)
+        self.assertIsNotNone(store.get(with_link["id"])["icon_id"])
+        self.assertEqual(store.icon(store.get(manual["id"])["icon_id"])[1], PNG)
+        self.assertIsNone(store.get(missing["id"])["icon_id"])
+        self.assertFalse(store.set_icon_if_missing(manual["id"], "image/png", BIG_PNG))
+
+    def test_info_and_switched_off(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertTrue(info["fetch_icons"])
+
+
+class TestFetchSwitchedOff(ServerTestCase):
+    def test_no_fetch(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertFalse(info["fetch_icons"])
+        status, _, _ = self.call("POST", "/api/icons/fetch", {})
+        self.assertEqual(status, 404)
 
 
 class TestHelpers(unittest.TestCase):

@@ -10,13 +10,17 @@
     const DEFAULT_NAME = 'Marksman';
     const PAGE_SIZE = 50;
     const MAX_ICON = 256 * 1024;
+    const MAX_IMAGE = 1024 * 1024;       // picture of a bookmark, logo of the tool
+    const VIEWS = ['tiles', 'cards', 'list'];
     const SAFE_SCHEMES = ['http:', 'https:', 'ftp:', 'mailto:'];
 
     let filter = { q: '', tag: '', starred: false };
     let page = 1;
     let loaded = [];
-    let pendingIcon = null;      // data URL chosen in the edit form
-    let removeIcon = false;
+    let fields = {};             // picture fields of the dialogs (icon, image, logo)
+    let logoId = null;
+    let fetchIcons = false;      // server may fetch icons from the websites
+    let fetchPolling = false;
     let loadSeq = 0;
     const iconCache = new Map(); // icon id -> Promise<object URL|null>
     // Admin mode: without admin password on the server everyone may edit.
@@ -157,20 +161,62 @@
         return b;
     }
 
-    // ---- view: tiles (default) or list --------------------------------------
-    let view = store(VIEW_KEY) === 'list' ? 'list' : 'tiles';
+    // ---- view: tiles (default), cards (large) or list ----------------------
+    let view = VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : 'tiles';
 
     function applyView() {
         $('bmList').classList.toggle('tiles', view === 'tiles');
-        $('viewBtn').textContent = view === 'tiles' ? '☰' : '▦';
-        $('viewBtn').title = view === 'tiles' ? 'Show as list' : 'Show as tiles';
-        $('viewBtn').setAttribute('aria-label', $('viewBtn').title);
+        $('bmList').classList.toggle('cards', view === 'cards');
+        document.querySelectorAll('.view-switch button').forEach((b) => {
+            const on = b.dataset.view === view;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
     }
-    function toggleView() {
-        view = view === 'tiles' ? 'list' : 'tiles';
+    function setView(v) {
+        if (!VIEWS.includes(v) || v === view) return;
+        view = v;
         store(VIEW_KEY, view);
         applyView();
         load(false);
+    }
+
+    // Picture of the large view: the uploaded picture, otherwise the icon.
+    function pictureElement(b) {
+        if (!b.image_id) return iconElement(b, 'big-icon');
+        // Letter while loading; then the picture, or the icon if the picture fails.
+        // (Not iconElement as placeholder: it replaces itself with the icon.)
+        const placeholder = letterIcon(b, 'big-icon');
+        iconUrl(b.image_id).then((src) => {
+            if (!placeholder.isConnected) return;
+            if (!src) { placeholder.replaceWith(iconElement(b, 'big-icon')); return; }
+            const img = document.createElement('img');
+            img.className = 'big-image';
+            img.alt = '';
+            img.src = src;
+            img.addEventListener('error', () => img.replaceWith(iconElement(b, 'big-icon')));
+            placeholder.replaceWith(img);
+        });
+        return placeholder;
+    }
+
+    function bigCard(b) {
+        const wrap = el('div', 'tile-wrap');
+        const href = safeHref(b.url);
+        const c = el(href ? 'a' : 'div', 'big');
+        if (href) { c.href = href; c.target = '_blank'; c.rel = 'noopener noreferrer'; }
+        c.title = b.url;
+        const pic = el('div', 'big-picture');
+        pic.appendChild(pictureElement(b));
+        c.appendChild(pic);
+        const body = el('div', 'big-body');
+        body.appendChild(el('span', 'big-title', b.title || hostOf(b.url)));
+        if (b.description) body.appendChild(el('span', 'big-desc', b.description));
+        else body.appendChild(el('span', 'big-host', hostOf(b.url).replace(/^www\./, '')));
+        c.appendChild(body);
+        wrap.appendChild(c);
+        wrap.appendChild(editActions(b, 'tile-actions'));
+        return wrap;
     }
 
     function editActions(b, cls) {
@@ -203,6 +249,7 @@
 
     function card(b) {
         if (view === 'tiles') return tile(b);
+        if (view === 'cards') return bigCard(b);
         const c = el('div', 'bm-card');
         c.appendChild(iconElement(b));
         const info = el('div', 'bm-info');
@@ -296,30 +343,96 @@
     function closeModal(id) { $(id).classList.remove('active'); }
     function closeAll() { ['editModal', 'importModal', 'adminModal', 'settingsModal'].forEach(closeModal); }
 
-    // ---- name of the tool (set by the admin) --------------------------------
+    // ---- name and logo of the tool (set by the admin) -----------------------
     function applyName(name) {
         name = name || DEFAULT_NAME;
         $('logoText').textContent = name;
         document.title = name + ' — Bookmarks';
     }
 
+    function applyLogo(id) {
+        logoId = id || null;
+        const mark = $('logoMark');
+        const setDefault = () => {
+            mark.replaceChildren();
+            mark.textContent = '🔖';
+            $('favicon').href = '/static/favicon.svg';
+        };
+        if (!logoId) { setDefault(); return; }
+        iconUrl(logoId).then((src) => {
+            if (!src || logoId !== id) { if (!src) setDefault(); return; }
+            const img = document.createElement('img');
+            img.className = 'logo-img';
+            img.alt = '';
+            img.src = src;
+            mark.replaceChildren(img);
+            $('favicon').href = src;
+        });
+    }
+
     function showSettings() {
         $('settingsName').value = $('logoText').textContent;
         $('settingsError').textContent = '';
+        fields.logo.reset(logoId);
+        $('fetchGroup').classList.toggle('hidden', !fetchIcons);
+        $('fetchStatus').textContent = '';
         openModal('settingsModal');
         $('settingsName').focus();
     }
 
     async function saveSettings(ev) {
         ev.preventDefault();
+        const body = { name: $('settingsName').value };
+        if (fields.logo.pending) body.logo = fields.logo.pending;
+        else if (fields.logo.removed) body.logo = null;
         try {
-            const r = await api('/api/settings', { method: 'PUT', json: { name: $('settingsName').value } });
+            const r = await api('/api/settings', { method: 'PUT', json: body });
             applyName(r.name);
+            applyLogo(r.logo_id);
         } catch (e) {
             $('settingsError').textContent = e.message;
             return;
         }
         closeModal('settingsModal');
+    }
+
+    // ---- icons from the websites (background job on the server) -------------
+    function fetchText(st) {
+        if (st.running) return 'Fetching… ' + st.done + ' of ' + st.queued + ' (' + st.found + ' found)';
+        if (!st.queued) return 'Every bookmark already has an icon.';
+        return 'Done: ' + st.found + ' icon(s) found, ' + st.failed + ' without icon.';
+    }
+
+    async function pollFetch() {
+        if (fetchPolling) return;
+        fetchPolling = true;
+        try {
+            for (;;) {
+                const st = await api('/api/icons/fetch');
+                $('fetchStatus').textContent = fetchText(st);
+                if (!st.running) break;
+                await new Promise((r) => setTimeout(r, 1000));
+            }
+            load(false);
+        } catch (e) {
+            $('fetchStatus').textContent = e.message;
+        } finally {
+            fetchPolling = false;
+            $('fetchBtn').disabled = false;
+        }
+    }
+
+    async function startFetch() {
+        $('fetchBtn').disabled = true;
+        try {
+            const st = await api('/api/icons/fetch', { method: 'POST', json: {} });
+            $('fetchStatus').textContent = fetchText(st);
+        } catch (e) {
+            $('fetchStatus').textContent = e.message;
+            $('fetchBtn').disabled = false;
+            return;
+        }
+        pollFetch();
     }
 
     // ---- admin mode ---------------------------------------------------------
@@ -343,6 +456,8 @@
         try {
             const info = await api('/api/info');
             applyName(info.name);
+            applyLogo(info.logo_id);
+            fetchIcons = !!info.fetch_icons;
             if (info.admin_enabled && !info.can_edit) session(null);
             return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
         } catch (e) { fail(e); return false; }
@@ -389,21 +504,60 @@
         $('tokenInput').focus();
     }
 
-    function setPreview(src, b) {
-        const box = $('iconPreview');
-        box.replaceChildren();
-        box.className = 'icon-preview';
-        if (src) {
-            const img = document.createElement('img');
-            img.alt = '';
-            img.src = src;
-            box.appendChild(img);
-        } else if (b && b.url) {
-            const l = letterIcon(b, 'icon-preview');
-            box.className = l.className;
-            box.textContent = l.textContent;
-        }
-        $('iconRemove').classList.toggle('hidden', !src);
+    // A file field with preview and "remove" for a picture (icon, picture, logo).
+    // pending: new data URL to upload; removed: delete the stored picture.
+    function pictureField(o) {
+        const f = { pending: null, removed: false };
+        f.show = (src) => {
+            const box = $(o.preview);
+            box.replaceChildren();
+            box.className = o.boxClass;
+            if (src) {
+                const img = document.createElement('img');
+                img.alt = '';
+                img.src = src;
+                box.appendChild(img);
+            } else {
+                o.empty(box);
+            }
+            $(o.remove).classList.toggle('hidden', !src);
+        };
+        f.reset = (storedId) => {
+            $(o.file).value = '';
+            f.pending = null;
+            f.removed = false;
+            f.show(null);
+            if (storedId) iconUrl(storedId).then((src) => { if (src && !f.pending && !f.removed) f.show(src); });
+        };
+        $(o.file).addEventListener('change', () => {
+            const file = $(o.file).files[0];
+            $(o.error).textContent = '';
+            if (!file) return;
+            if (file.size > o.max) {
+                $(o.error).textContent = o.label + ' is larger than ' + Math.round(o.max / 1024) + ' KB.';
+                $(o.file).value = '';
+                return;
+            }
+            const reader = new FileReader();
+            reader.addEventListener('load', () => {
+                f.pending = String(reader.result);
+                f.removed = false;
+                f.show(f.pending);
+            });
+            reader.addEventListener('error', () => { $(o.error).textContent = 'File could not be read.'; });
+            reader.readAsDataURL(file);
+        });
+        $(o.remove).addEventListener('click', () => {
+            f.pending = null;
+            f.removed = true;
+            $(o.file).value = '';
+            f.show(null);
+        });
+        return f;
+    }
+
+    function formBookmark() {
+        return { url: $('editUrl').value, title: $('editTitle').value };
     }
 
     function fillForm(b) {
@@ -413,11 +567,8 @@
         $('editTitle').value = b ? b.title : '';
         $('editDesc').value = b ? b.description : '';
         $('editTags').value = b ? b.tags.split(',').join(', ') : '';
-        $('editIconFile').value = '';
-        pendingIcon = null;
-        removeIcon = false;
-        setPreview(null, b);
-        if (b && b.icon_id) iconUrl(b.icon_id).then((src) => { if (src && !pendingIcon && !removeIcon) setPreview(src, b); });
+        fields.icon.reset(b && b.icon_id);
+        fields.image.reset(b && b.image_id);
     }
 
     function showAddModal() {
@@ -435,32 +586,6 @@
         openModal('editModal');
     }
 
-    function onIconFile() {
-        const file = $('editIconFile').files[0];
-        $('editError').textContent = '';
-        if (!file) return;
-        if (file.size > MAX_ICON) {
-            $('editError').textContent = 'Icon is larger than 256 KB.';
-            $('editIconFile').value = '';
-            return;
-        }
-        const reader = new FileReader();
-        reader.addEventListener('load', () => {
-            pendingIcon = String(reader.result);
-            removeIcon = false;
-            setPreview(pendingIcon);
-        });
-        reader.addEventListener('error', () => { $('editError').textContent = 'File could not be read.'; });
-        reader.readAsDataURL(file);
-    }
-
-    function onIconRemove() {
-        pendingIcon = null;
-        removeIcon = true;
-        $('editIconFile').value = '';
-        setPreview(null, { url: $('editUrl').value, title: $('editTitle').value });
-    }
-
     async function saveBookmark(ev) {
         ev.preventDefault();
         const id = $('editId').value;
@@ -475,10 +600,11 @@
             const saved = id
                 ? await api('/api/bookmarks/' + id, { method: 'PUT', json: body })
                 : await api('/api/bookmarks', { method: 'POST', json: body });
-            if (pendingIcon) {
-                await api('/api/bookmarks/' + saved.id + '/icon', { method: 'PUT', json: { data: pendingIcon } });
-            } else if (removeIcon && saved.icon_id) {
-                await api('/api/bookmarks/' + saved.id + '/icon', { method: 'DELETE' });
+            for (const kind of ['icon', 'image']) {
+                const f = fields[kind];
+                const url = '/api/bookmarks/' + saved.id + '/' + kind;
+                if (f.pending) await api(url, { method: 'PUT', json: { data: f.pending } });
+                else if (f.removed && saved[kind + '_id']) await api(url, { method: 'DELETE' });
             }
         } catch (e) {
             $('editError').textContent = e.message;
@@ -486,6 +612,8 @@
         }
         closeModal('editModal');
         refresh();
+        // A new bookmark without own icon: the server fetches it; show it when there.
+        if (!id && fetchIcons && !fields.icon.pending) pollFetch();
     }
 
     async function deleteBookmark(b) {
@@ -556,11 +684,35 @@
         $('adminBtn').addEventListener('click', adminButton);
         $('adminForm').addEventListener('submit', adminLogin);
         $('adminCancel').addEventListener('click', () => closeModal('adminModal'));
-        $('viewBtn').addEventListener('click', toggleView);
+        document.querySelectorAll('.view-switch button').forEach((b) => {
+            b.addEventListener('click', () => setView(b.dataset.view));
+        });
+        fields.icon = pictureField({
+            file: 'editIconFile', preview: 'iconPreview', remove: 'iconRemove', error: 'editError',
+            max: MAX_ICON, label: 'Icon', boxClass: 'icon-preview',
+            empty: (box) => {
+                const b = formBookmark();
+                if (!b.url) return;
+                const l = letterIcon(b, 'icon-preview');
+                box.className = l.className;
+                box.textContent = l.textContent;
+            },
+        });
+        fields.image = pictureField({
+            file: 'editImageFile', preview: 'imagePreview', remove: 'imageRemove', error: 'editError',
+            max: MAX_IMAGE, label: 'Picture', boxClass: 'picture-preview',
+            empty: (box) => { box.textContent = 'none'; },
+        });
+        fields.logo = pictureField({
+            file: 'settingsLogoFile', preview: 'logoPreview', remove: 'logoRemove', error: 'settingsError',
+            max: MAX_IMAGE, label: 'Logo', boxClass: 'logo-preview',
+            empty: (box) => { box.textContent = '🔖'; },
+        });
         $('settingsBtn').addEventListener('click', showSettings);
         $('settingsForm').addEventListener('submit', saveSettings);
         $('settingsCancel').addEventListener('click', () => closeModal('settingsModal'));
         $('settingsReset').addEventListener('click', () => { $('settingsName').value = ''; });
+        $('fetchBtn').addEventListener('click', startFetch);
         applyView();
         $('navAll').addEventListener('click', filterAll);
         $('navStarred').addEventListener('click', filterStarred);
@@ -568,8 +720,6 @@
 
         $('editForm').addEventListener('submit', saveBookmark);
         $('editCancel').addEventListener('click', () => closeModal('editModal'));
-        $('editIconFile').addEventListener('change', onIconFile);
-        $('iconRemove').addEventListener('click', onIconRemove);
         $('importCancel').addEventListener('click', () => closeModal('importModal'));
         $('importDo').addEventListener('click', doImport);
         $('tokenForm').addEventListener('submit', (ev) => {
