@@ -163,3 +163,17 @@ CSS filter was rejected: it ruins coloured logos. For the logo of the tool,
 the admin can additionally upload a version for dark mode (setting
 `logo_dark_id`); the header holds both images and CSS shows the one that fits
 the theme, so switching the theme needs no reload.
+
+## Admin links and user links (2.3)
+
+Asked for: the admin defines links that are always there, and everybody else
+may add links too. There are no user accounts (one shared access token), so
+user links are a shared board: everyone with access sees, changes and deletes
+them. Admin links (column `pinned`) are protected: only the admin creates,
+changes, stars or deletes them, and only the admin moves a link between the
+two kinds. Admin links come first in every view. The migration adds `pinned`
+with 0, so links that existed before are user links.
+
+Icons are fetched automatically only for links the admin adds: otherwise any
+visitor could make the server contact addresses of their choice. The admin
+fetches icons for user links with the button "Fetch missing icons".

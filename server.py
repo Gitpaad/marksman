@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -189,6 +189,8 @@ class Store:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(bookmarks)")}
         if "icon_id" not in columns:
             conn.execute("ALTER TABLE bookmarks ADD COLUMN icon_id INTEGER")
+        if "pinned" not in columns:            # 2.3: admin links; existing ones are user links
+            conn.execute("ALTER TABLE bookmarks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         if "image_id" not in columns:          # 2.1: picture for the large view
             conn.execute("ALTER TABLE bookmarks ADD COLUMN image_id INTEGER")
         # Version 1 stored third-party favicon URLs; they are no longer used.
@@ -229,7 +231,7 @@ class Store:
                 f"SELECT COUNT(*) FROM bookmarks b {join} {clause}", params).fetchone()[0]
             rows = conn.execute(
                 f"SELECT b.* FROM bookmarks b {join} {clause} "
-                "ORDER BY b.created_at DESC, b.id DESC LIMIT ? OFFSET ?",
+                "ORDER BY b.pinned DESC, b.created_at DESC, b.id DESC LIMIT ? OFFSET ?",
                 (*params, limit, (page - 1) * limit)).fetchall()
             all_count = conn.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0]
             starred_count = conn.execute(
@@ -260,10 +262,11 @@ class Store:
         conn = self.connect()
         try:
             cur = conn.execute(
-                "INSERT INTO bookmarks (url, title, description, tags, created_at, updated_at, starred) "
-                "VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO bookmarks (url, title, description, tags, created_at, updated_at, starred, "
+                "pinned) VALUES (?,?,?,?,?,?,?,?)",
                 (fields["url"], fields.get("title") or fields["url"], fields.get("description", ""),
-                 fields.get("tags", ""), now, now, int(fields.get("starred", False))))
+                 fields.get("tags", ""), now, now, int(fields.get("starred", False)),
+                 int(fields.get("pinned", False))))
             conn.commit()
             bid = cur.lastrowid
         finally:
@@ -274,8 +277,9 @@ class Store:
         fields = validate_bookmark(data, partial=True)
         if "title" in fields and not fields["title"]:
             fields["title"] = fields.get("url") or self.get(bid)["url"]
-        if "starred" in fields:
-            fields["starred"] = int(fields["starred"])
+        for flag in ("starred", "pinned"):
+            if flag in fields:
+                fields[flag] = int(fields[flag])
         fields["updated_at"] = time.time()
         conn = self.connect()
         try:
@@ -582,10 +586,11 @@ class Store:
                 updated = timestamp(item.get("updated_at"), created)
                 conn.execute(
                     "INSERT INTO bookmarks (url, title, description, tags, created_at, updated_at, "
-                    "starred, icon_id, image_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "starred, icon_id, image_id, pinned) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (fields["url"], fields.get("title") or fields["url"],
                      fields.get("description", ""), fields.get("tags", ""), created, updated,
-                     int(fields.get("starred", False)), pictures["icon_id"], pictures["image_id"]))
+                     int(fields.get("starred", False)), pictures["icon_id"], pictures["image_id"],
+                     int(fields.get("pinned", False))))
                 imported += 1
             conn.commit()
         finally:
@@ -638,6 +643,7 @@ def bookmark_out(row: sqlite3.Row) -> Dict[str, Any]:
         "updated_at": row["updated_at"],
         "icon_id": row["icon_id"],
         "image_id": row["image_id"],
+        "pinned": bool(row["pinned"]),
     }
 
 
@@ -719,13 +725,14 @@ def validate_bookmark(data: Any, partial: bool, strict: bool = True) -> Dict[str
         out["description"] = _text(data, "description", MAX_DESCRIPTION, strict)
     if "tags" in data or not partial:
         out["tags"] = normalise_tags(data.get("tags"), strict)
-    if "starred" in data or not partial:
-        value = data.get("starred", False)
-        if isinstance(value, int) and value in (0, 1):
-            value = bool(value)
-        if not isinstance(value, bool):
-            raise ApiError(HTTPStatus.BAD_REQUEST, "'starred' must be true or false.")
-        out["starred"] = value
+    for flag in ("starred", "pinned"):
+        if flag in data or not partial:
+            value = data.get(flag, False)
+            if isinstance(value, int) and value in (0, 1):
+                value = bool(value)
+            if not isinstance(value, bool):
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"'{flag}' must be true or false.")
+            out[flag] = value
     return out
 
 
@@ -1298,6 +1305,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self._is_admin():
             raise ApiError(HTTPStatus.FORBIDDEN, "Admin login required to edit.")
 
+    def _require_edit(self, bid: int) -> Dict[str, Any]:
+        """User links: everyone with access. Admin links (pinned): only the admin."""
+        bookmark = self.server.store.get(bid)              # 404 if missing
+        if bookmark["pinned"] and not self._is_admin():
+            raise ApiError(HTTPStatus.FORBIDDEN, "Admin login required to change an admin link.")
+        return bookmark
+
+    def _check_pin(self, body: Dict[str, Any]) -> None:
+        if "pinned" in body and not self._is_admin():
+            raise ApiError(HTTPStatus.FORBIDDEN, "Admin login required for admin links.")
+
     # -- dispatch -----------------------------------------------------------
 
     def do_GET(self) -> None:
@@ -1345,11 +1363,17 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 self._send_json(store.list(**list_params(query)))
             elif method == "POST":
-                self._require_admin()
-                created = store.create(self._read_json())
+                body = self._read_json()
+                if body.get("pinned"):
+                    self._check_pin(body)
+                created = store.create(body)
                 # Fetch its icon in the background; an icon uploaded right after
                 # wins (the fetch only fills bookmarks that still have none).
-                if self.server.fetcher and created["url"].startswith(("http://", "https://")):
+                # Only for the admin: otherwise any visitor could make the server
+                # contact addresses of their choice. User links get theirs from
+                # the admin button "Fetch missing icons".
+                if (self.server.fetcher and self._is_admin()
+                        and created["url"].startswith(("http://", "https://"))):
                     self.server.fetcher.add([(created["id"], created["url"])])
                 self._send_json(created, HTTPStatus.CREATED)
             else:
@@ -1361,10 +1385,12 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 self._send_json(store.get(bid))
             elif method == "PUT":
-                self._require_admin()
-                self._send_json(store.update(bid, self._read_json()))
+                self._require_edit(bid)
+                body = self._read_json()
+                self._check_pin(body)
+                self._send_json(store.update(bid, body))
             elif method == "DELETE":
-                self._require_admin()
+                self._require_edit(bid)
                 store.delete(bid)
                 self._send_json({"status": "deleted"})
             else:
@@ -1374,10 +1400,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             bid, kind = int(m.group(1)), m.group(2)
             if method == "PUT":
-                self._require_admin()
+                self._require_edit(bid)
                 self._send_json(store.set_icon(bid, self._read_json(), kind))
             elif method == "DELETE":
-                self._require_admin()
+                self._require_edit(bid)
                 self._send_json(store.clear_icon(bid, kind))
             else:
                 raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")

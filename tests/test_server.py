@@ -340,6 +340,7 @@ class TestMigration(unittest.TestCase):
             store = server.Store(path)
             listed = store.list("", "b", False, 1, 50)
             self.assertIsNone(listed["bookmarks"][0]["image_id"])     # 2.1 column added
+            self.assertFalse(listed["bookmarks"][0]["pinned"])        # 2.3: existing links are user links
             self.assertEqual(listed["total"], 1)
             self.assertEqual(listed["bookmarks"][0]["tags"], "a,b")
             conn = sqlite3.connect(path)
@@ -419,22 +420,69 @@ class TestAdmin(ServerTestCase):
     def login(self, password=ADMIN_PASSWORD):
         return self.call("POST", "/api/admin/login", {"password": password})
 
-    def test_viewers_read_but_do_not_edit(self):
+    def test_visitors_cannot_touch_admin_links(self):
         _, info, _ = self.call("GET", "/api/info")
         self.assertEqual((info["admin_enabled"], info["can_edit"]), (True, False))
+        _, body, _ = self.login()
+        admin = {"X-Marksman-Admin": body["session"]}
+        _, pinned, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com", "pinned": True},
+                                 headers=admin)
+        self.assertTrue(pinned["pinned"])
+        bid = pinned["id"]
         status, _, _ = self.call("GET", "/api/bookmarks")
         self.assertEqual(status, 200)
-        for method, path, body in (("POST", "/api/bookmarks", {"url": "https://example.com"}),
-                                   ("PUT", "/api/bookmarks/1", {"title": "x"}),
-                                   ("DELETE", "/api/bookmarks/1", None),
-                                   ("PUT", "/api/bookmarks/1/icon", {"data": PNG_URL}),
-                                   ("DELETE", "/api/bookmarks/1/icon", None),
-                                   ("POST", "/api/import", {"content": NETSCAPE})):
+        for method, path, body in (("PUT", f"/api/bookmarks/{bid}", {"title": "x"}),
+                                   ("PUT", f"/api/bookmarks/{bid}", {"starred": True}),
+                                   ("DELETE", f"/api/bookmarks/{bid}", None),
+                                   ("PUT", f"/api/bookmarks/{bid}/icon", {"data": PNG_URL}),
+                                   ("DELETE", f"/api/bookmarks/{bid}/image", None),
+                                   ("POST", "/api/bookmarks", {"url": "https://example.org", "pinned": True}),
+                                   ("POST", "/api/import", {"content": NETSCAPE}),
+                                   ("PUT", "/api/settings", {"name": "x"})):
             status, err, _ = self.call(method, path, body)
             self.assertEqual(status, 403, (method, path))
             self.assertIn("Admin login", err["error"])
+        self.assertEqual(self.httpd.store.get(bid)["title"], "https://example.com")   # unchanged
         status, _, _ = self.call("GET", "/api/export")
         self.assertEqual(status, 200)
+
+    def test_visitors_manage_user_links(self):
+        status, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com/u"})
+        self.assertEqual(status, 201, b)
+        self.assertFalse(b["pinned"])
+        bid = b["id"]
+        status, b2, _ = self.call("PUT", f"/api/bookmarks/{bid}", {"title": "Mine", "starred": True})
+        self.assertEqual((status, b2["title"], b2["starred"]), (200, "Mine", True))
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{bid}/icon", {"data": PNG_URL})
+        self.assertEqual(status, 200)
+        # ... but cannot make it an admin link (nor keep it a user link explicitly).
+        for pinned in (True, False):
+            status, _, _ = self.call("PUT", f"/api/bookmarks/{bid}", {"pinned": pinned})
+            self.assertEqual(status, 403)
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.org", "pinned": False})
+        self.assertEqual(status, 201)                      # creating a user link explicitly is fine
+        status, _, _ = self.call("DELETE", f"/api/bookmarks/{bid}")
+        self.assertEqual(status, 200)
+
+    def test_admin_promotes_and_demotes(self):
+        _, body, _ = self.login()
+        admin = {"X-Marksman-Admin": body["session"]}
+        _, user_link, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com/a"})
+        _, newer, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com/b"})
+        status, up, _ = self.call("PUT", f"/api/bookmarks/{user_link['id']}", {"pinned": True}, headers=admin)
+        self.assertEqual((status, up["pinned"]), (200, True))
+        # Admin links come first, then the rest by date.
+        _, lst, _ = self.call("GET", "/api/bookmarks")
+        self.assertEqual([b["id"] for b in lst["bookmarks"]], [user_link["id"], newer["id"]])
+        status, _, _ = self.call("DELETE", f"/api/bookmarks/{user_link['id']}")
+        self.assertEqual(status, 403)
+        status, down, _ = self.call("PUT", f"/api/bookmarks/{user_link['id']}", {"pinned": False},
+                                    headers=admin)
+        self.assertFalse(down["pinned"])
+        status, _, _ = self.call("DELETE", f"/api/bookmarks/{user_link['id']}")
+        self.assertEqual(status, 200)                      # a user link again
+        status, _, _ = self.call("PUT", "/api/bookmarks/999", {"title": "x"})
+        self.assertEqual(status, 404)
 
     def test_login_edit_logout(self):
         status, err, _ = self.login("wrong password!")
@@ -452,11 +500,13 @@ class TestAdmin(ServerTestCase):
         # The session works only together with the access token.
         status, _, _ = self.call("GET", "/api/info", headers=admin, token=False)
         self.assertEqual(status, 401)
+        status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}", {"pinned": True}, headers=admin)
+        self.assertEqual(status, 200)
         status, _, _ = self.call("POST", "/api/admin/logout", {}, headers=admin)
         self.assertEqual(status, 200)
         status, _, _ = self.call("DELETE", f"/api/bookmarks/{b['id']}", headers=admin)
-        self.assertEqual(status, 403)
-        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.org"},
+        self.assertEqual(status, 403)                      # admin link, logged out
+        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.org", "pinned": True},
                                  headers={"X-Marksman-Admin": "made-up"})
         self.assertEqual(status, 403)
 
@@ -465,7 +515,7 @@ class TestAdmin(ServerTestCase):
         admin = {"X-Marksman-Admin": body["session"]}
         with self.httpd.admin._lock:
             self.httpd.admin._sessions[body["session"]] = time.time() - 1
-        status, _, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"}, headers=admin)
+        status, _, _ = self.call("PUT", "/api/settings", {"name": "x"}, headers=admin)
         self.assertEqual(status, 403)
 
     def test_lockout_after_failed_attempts(self):
@@ -633,7 +683,8 @@ class TestPicturesAndLogo(ServerTestCase):
         status, b, _ = self.call("POST", "/api/bookmarks", {"url": "https://example.com"},
                                  headers=self.admin)
         self.assertIsNone(b["image_id"])
-        # Viewers may not set it.
+        # Visitors may not set it on an admin link.
+        self.call("PUT", f"/api/bookmarks/{b['id']}", {"pinned": True}, headers=self.admin)
         status, _, _ = self.call("PUT", f"/api/bookmarks/{b['id']}/image", {"data": PNG_URL})
         self.assertEqual(status, 403)
         # Pictures may be larger than icons (1 MB instead of 256 KB).
@@ -842,6 +893,12 @@ class TestFetchIcons(ServerTestCase):
         _, got, _ = self.call("GET", f"/api/bookmarks/{b['id']}")
         _, data, _ = self.call("GET", f"/api/icons/{got['icon_id']}")
         self.assertEqual(data, BIG_PNG)
+
+    def test_no_automatic_fetch_for_user_links(self):
+        _, b, _ = self.call("POST", "/api/bookmarks", {"url": self.site + "/withlink"})   # no admin
+        st = self.wait_idle()
+        self.assertEqual(st["queued"], 0)
+        self.assertIsNone(self.httpd.store.get(b["id"])["icon_id"])
 
     def test_button_fetches_missing_icons_only(self):
         store = self.httpd.store

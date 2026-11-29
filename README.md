@@ -20,7 +20,8 @@ Python standard library only — no dependencies, no third-party requests.
 - 🌓 Dark/Light themes (follows the system by default)
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
-- 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
+- 🛡 Admin mode: admin links (🔒) only the admin can change, plus user links
+  everyone can add and change
 - ⚙️ The admin can rename the tool and replace its logo (header and browser tab),
   optionally with a separate logo for dark mode
 - 🌗 Dark mode keeps dark logos, icons and pictures readable on a light plate
@@ -69,9 +70,18 @@ Status and log: `systemctl --user status marksman`,
 
 ## Admin mode
 
-With an admin password set, everyone with access can view, search and export,
-but only the admin can add, edit, star and delete bookmarks, upload icons and
-import, and change the name, logo and default view of the tool (⚙️; an empty
+With an admin password set there are two kinds of links:
+
+- **Admin links** (🔒) are always there and come first. Only the admin can
+  add, change, star and delete them.
+- **User links** can be added, changed and deleted by everyone with access
+  (a shared board). The admin turns a user link into an admin link (or back)
+  with the checkbox **🔒 Admin link** when editing it; new links of the admin
+  are admin links by default. Links from before version 2.3 are user links.
+
+Only the admin can import, fetch missing icons (icons are fetched
+automatically only for links the admin adds), and change the name, logo and
+default view of the tool (⚙️; an empty
 name restores "Marksman", "Remove logo" restores 🔖). The default view is what
 visitors see first; whoever switches the view keeps their own choice in that
 browser. "Buttons per row" sets the tiles (Auto or 2–12) and the large cards
