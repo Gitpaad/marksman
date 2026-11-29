@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -58,6 +58,10 @@ MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
 DEFAULT_NAME = "Marksman"
 MAX_NAME = 60
+VIEWS = ("tiles", "cards", "list")      # tiles, large cards, list
+DEFAULT_VIEW = "tiles"
+#: Buttons per row the admin may choose per view; 0 = automatic (as many as fit).
+COLUMNS = {"tiles": (2, 12), "cards": (1, 6)}
 
 ALLOWED_SCHEMES = ("http", "https", "ftp", "mailto")
 TOKEN_HEADER = "X-Marksman-Token"
@@ -305,30 +309,113 @@ class Store:
             conn.close()
         return row["value"] if row else DEFAULT_NAME
 
-    def logo_id(self) -> Optional[int]:
+    def default_view(self) -> str:
+        """View for visitors who have not chosen one themselves (set by the admin)."""
         conn = self.connect()
         try:
-            row = conn.execute("SELECT value FROM settings WHERE key = 'logo_id'").fetchone()
+            row = conn.execute("SELECT value FROM settings WHERE key = 'default_view'").fetchone()
+        finally:
+            conn.close()
+        return row["value"] if row and row["value"] in VIEWS else DEFAULT_VIEW
+
+    @staticmethod
+    def clean_view(value: Any) -> str:
+        if value not in VIEWS:
+            raise ApiError(HTTPStatus.BAD_REQUEST,
+                           f"'default_view' must be one of: {', '.join(VIEWS)}.")
+        return value
+
+    def set_default_view(self, value: Any) -> str:
+        view = self.clean_view(value)
+        conn = self.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('default_view', ?)",
+                         (view,))
+            conn.commit()
+        finally:
+            conn.close()
+        return view
+
+    def columns(self) -> Dict[str, int]:
+        conn = self.connect()
+        try:
+            rows = conn.execute("SELECT key, value FROM settings WHERE key LIKE 'columns_%'").fetchall()
+        finally:
+            conn.close()
+        stored = {r["key"][len("columns_"):]: r["value"] for r in rows}
+        out = {}
+        for view, (low, high) in COLUMNS.items():
+            try:
+                n = int(stored.get(view, 0))
+            except ValueError:
+                n = 0
+            out[view] = n if low <= n <= high else 0
+        return out
+
+    @staticmethod
+    def clean_columns(value: Any) -> Dict[str, int]:
+        if not isinstance(value, dict) or not value:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "'columns' must be an object such as {\"tiles\": 6}.")
+        out = {}
+        for view, n in value.items():
+            if view not in COLUMNS:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"No columns for view '{view}'.")
+            low, high = COLUMNS[view]
+            if isinstance(n, bool) or not isinstance(n, int) or not (n == 0 or low <= n <= high):
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               f"Buttons per row for '{view}': 0 (automatic) or {low} to {high}.")
+            out[view] = n
+        return out
+
+    def set_columns(self, value: Any) -> Dict[str, int]:
+        columns = self.clean_columns(value)
+        conn = self.connect()
+        try:
+            for view, n in columns.items():
+                if n:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                                 (f"columns_{view}", str(n)))
+                else:
+                    conn.execute("DELETE FROM settings WHERE key = ?", (f"columns_{view}",))
+            conn.commit()
+        finally:
+            conn.close()
+        return self.columns()
+
+    #: Logos of the tool: the normal one, and an optional one for dark mode.
+    LOGOS = {"logo": "logo_id", "logo_dark": "logo_dark_id"}
+
+    def logo_id(self, kind: str = "logo") -> Optional[int]:
+        key = self.LOGOS[kind]
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
             conn.close()
         return int(row["value"]) if row else None
 
-    def set_logo(self, payload: Any) -> Optional[int]:
-        """Logo of the tool: a data URL, or None/'' to go back to the default logo."""
+    @staticmethod
+    def check_logo(payload: Any) -> None:
+        if payload not in (None, ""):
+            decode_image(payload, MAX_IMAGE_BYTES, "Logo")
+
+    def set_logo(self, payload: Any, kind: str = "logo") -> Optional[int]:
+        """A logo of the tool: a data URL, or None/'' to remove it."""
+        key = self.LOGOS[kind]
         conn = self.connect()
         try:
             if payload in (None, ""):
-                conn.execute("DELETE FROM settings WHERE key = 'logo_id'")
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
             else:
                 mime, data = decode_image(payload, MAX_IMAGE_BYTES, "Logo")
                 image_id = self._store_icon(conn, mime, data)
-                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('logo_id', ?)",
-                             (str(image_id),))
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                             (key, str(image_id)))
             self._drop_orphan_icons(conn)
             conn.commit()
         finally:
             conn.close()
-        return self.logo_id()
+        return self.logo_id(kind)
 
     @staticmethod
     def clean_name(value: Any) -> str:
@@ -391,7 +478,8 @@ class Store:
             "DELETE FROM icons WHERE id NOT IN ("
             "SELECT icon_id FROM bookmarks WHERE icon_id IS NOT NULL "
             "UNION SELECT image_id FROM bookmarks WHERE image_id IS NOT NULL "
-            "UNION SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'logo_id')")
+            "UNION SELECT CAST(value AS INTEGER) FROM settings "
+            "WHERE key IN ('logo_id', 'logo_dark_id'))")
 
     # Picture columns of a bookmark: (column, size limit, name in messages).
     PICTURES = {"icon": ("icon_id", MAX_ICON_BYTES, "Icon"),
@@ -1331,20 +1419,40 @@ class Handler(BaseHTTPRequestHandler):
                              "admin_enabled": self.server.admin.enabled,
                              "can_edit": self._is_admin(), "name": store.name(),
                              "logo_id": store.logo_id(),
-                             "fetch_icons": self.server.fetcher is not None})
+                             "logo_dark_id": store.logo_id("logo_dark"),
+                             "fetch_icons": self.server.fetcher is not None,
+                             "default_view": store.default_view(),
+                             "columns": store.columns()})
             return
         if path == "/api/settings" and method == "PUT":
             self._require_admin()
             body = self._read_json()
-            if "name" not in body and "logo" not in body:
-                raise ApiError(HTTPStatus.BAD_REQUEST, "Nothing to change ('name', 'logo').")
+            keys = ("name", "logo", "logo_dark", "default_view", "columns")
+            if not any(k in body for k in keys):
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               f"Nothing to change ({', '.join(repr(k) for k in keys)}).")
+            # Check first: a bad value changes nothing.
             if "name" in body:
-                store.clean_name(body["name"])      # check first: a bad name changes nothing
-            if "logo" in body:                      # a bad logo raises before the name is set
-                store.set_logo(body["logo"])
+                store.clean_name(body["name"])
+            if "default_view" in body:
+                store.clean_view(body["default_view"])
+            if "columns" in body:
+                store.clean_columns(body["columns"])
+            for kind in Store.LOGOS:
+                if kind in body:
+                    store.check_logo(body[kind])
+            for kind in Store.LOGOS:
+                if kind in body:
+                    store.set_logo(body[kind], kind)
             if "name" in body:
                 store.set_name(body["name"])
-            self._send_json({"name": store.name(), "logo_id": store.logo_id()})
+            if "default_view" in body:
+                store.set_default_view(body["default_view"])
+            if "columns" in body:
+                store.set_columns(body["columns"])
+            self._send_json({"name": store.name(), "logo_id": store.logo_id(),
+                             "logo_dark_id": store.logo_id("logo_dark"),
+                             "default_view": store.default_view(), "columns": store.columns()})
             return
         if path == "/api/admin/login" and method == "POST":
             session = self.server.admin.login(self._read_json().get("password"),

@@ -19,6 +19,8 @@
     let loaded = [];
     let fields = {};             // picture fields of the dialogs (icon, image, logo)
     let logoId = null;
+    let logoDarkId = null;
+    let logoSeq = 0;
     let fetchIcons = false;      // server may fetch icons from the websites
     let fetchPolling = false;
     let loadSeq = 0;
@@ -162,7 +164,31 @@
     }
 
     // ---- view: tiles (default), cards (large) or list ----------------------
-    let view = VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : 'tiles';
+    // Own choice of this browser, otherwise the default view set by the admin.
+    let defaultView = 'tiles';
+    const ownView = () => (VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : null);
+    let view = ownView() || defaultView;
+
+    // Buttons per row set by the admin (0 = automatic); phones get at most a few.
+    let columns = { tiles: 0, cards: 0 };
+    const COLUMN_RANGE = { tiles: [2, 12], cards: [1, 6] };
+    const PHONE_MAX = { tiles: 4, cards: 2 };
+    const phone = window.matchMedia ? matchMedia('(max-width:768px)') : { matches: false };
+
+    function applyColumns() {
+        const n = view === 'list' ? 0 : (columns[view] || 0);
+        const count = n && phone.matches ? Math.min(n, PHONE_MAX[view]) : n;
+        // CSSOM, not a style attribute: allowed by the strict CSP.
+        $('bmList').style.gridTemplateColumns = count ? 'repeat(' + count + ', minmax(0, 1fr))' : '';
+    }
+
+    function useDefaultView(v) {
+        defaultView = VIEWS.includes(v) ? v : 'tiles';
+        if (ownView() || view === defaultView) return false;
+        view = defaultView;
+        applyView();
+        return true;
+    }
 
     function applyView() {
         $('bmList').classList.toggle('tiles', view === 'tiles');
@@ -172,6 +198,7 @@
             b.classList.toggle('active', on);
             b.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
+        applyColumns();
     }
     function setView(v) {
         if (!VIEWS.includes(v) || v === view) return;
@@ -194,8 +221,13 @@
             img.className = 'big-image';
             img.alt = '';
             img.src = src;
-            img.addEventListener('error', () => img.replaceWith(iconElement(b, 'big-icon')));
+            img.addEventListener('error', () => {
+                if (img.parentElement) img.parentElement.classList.remove('has-image');
+                img.replaceWith(iconElement(b, 'big-icon'));
+            });
+            const area = placeholder.parentElement;
             placeholder.replaceWith(img);
+            if (area) area.classList.add('has-image');
         });
         return placeholder;
     }
@@ -350,31 +382,48 @@
         document.title = name + ' — Bookmarks';
     }
 
-    function applyLogo(id) {
+    // Both logos go into the header; CSS shows the one that fits the theme.
+    // A logo without a dark-mode version gets a light background in dark mode.
+    function applyLogo(id, darkId) {
         logoId = id || null;
+        logoDarkId = darkId || null;
+        const seq = ++logoSeq;
         const mark = $('logoMark');
         const setDefault = () => {
             mark.replaceChildren();
+            mark.className = 'logo-mark';
             mark.textContent = '🔖';
             $('favicon').href = '/static/favicon.svg';
         };
-        if (!logoId) { setDefault(); return; }
-        iconUrl(logoId).then((src) => {
-            if (!src || logoId !== id) { if (!src) setDefault(); return; }
-            const img = document.createElement('img');
-            img.className = 'logo-img';
-            img.alt = '';
-            img.src = src;
-            mark.replaceChildren(img);
-            $('favicon').href = src;
-        });
+        if (!logoId && !logoDarkId) { setDefault(); return; }
+        Promise.all([logoId ? iconUrl(logoId) : null, logoDarkId ? iconUrl(logoDarkId) : null])
+            .then(([light, dark]) => {
+                if (seq !== logoSeq) return;              // a newer logo is on its way
+                if (!light && !dark) { setDefault(); return; }
+                const imgs = [];
+                for (const [src, cls] of [[light, 'logo-light'], [dark, 'logo-dark']]) {
+                    if (!src) continue;
+                    const img = document.createElement('img');
+                    img.className = 'logo-img ' + cls;
+                    img.alt = '';
+                    img.src = src;
+                    imgs.push(img);
+                }
+                mark.replaceChildren(...imgs);
+                mark.className = 'logo-mark' + (light ? ' has-light' : '') + (dark ? ' has-dark' : '');
+                $('favicon').href = light || dark;
+            });
     }
 
     function showSettings() {
         $('settingsName').value = $('logoText').textContent;
         $('settingsError').textContent = '';
         fields.logo.reset(logoId);
+        fields.logoDark.reset(logoDarkId);
         $('fetchGroup').classList.toggle('hidden', !fetchIcons);
+        $('settingsView').value = defaultView;
+        $('colsTiles').value = String(columns.tiles || 0);
+        $('colsCards').value = String(columns.cards || 0);
         $('fetchStatus').textContent = '';
         openModal('settingsModal');
         $('settingsName').focus();
@@ -382,13 +431,22 @@
 
     async function saveSettings(ev) {
         ev.preventDefault();
-        const body = { name: $('settingsName').value };
-        if (fields.logo.pending) body.logo = fields.logo.pending;
-        else if (fields.logo.removed) body.logo = null;
+        const body = {
+            name: $('settingsName').value,
+            default_view: $('settingsView').value,
+            columns: { tiles: Number($('colsTiles').value), cards: Number($('colsCards').value) },
+        };
+        for (const [kind, f] of [['logo', fields.logo], ['logo_dark', fields.logoDark]]) {
+            if (f.pending) body[kind] = f.pending;
+            else if (f.removed) body[kind] = null;
+        }
         try {
             const r = await api('/api/settings', { method: 'PUT', json: body });
             applyName(r.name);
-            applyLogo(r.logo_id);
+            applyLogo(r.logo_id, r.logo_dark_id);
+            columns = r.columns;
+            applyColumns();
+            if (useDefaultView(r.default_view)) load(false);
         } catch (e) {
             $('settingsError').textContent = e.message;
             return;
@@ -456,8 +514,10 @@
         try {
             const info = await api('/api/info');
             applyName(info.name);
-            applyLogo(info.logo_id);
+            applyLogo(info.logo_id, info.logo_dark_id);
             fetchIcons = !!info.fetch_icons;
+            if (info.columns) { columns = info.columns; applyColumns(); }
+            useDefaultView(info.default_view);
             if (info.admin_enabled && !info.can_edit) session(null);
             return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
         } catch (e) { fail(e); return false; }
@@ -703,6 +763,11 @@
             max: MAX_IMAGE, label: 'Picture', boxClass: 'picture-preview',
             empty: (box) => { box.textContent = 'none'; },
         });
+        fields.logoDark = pictureField({
+            file: 'settingsLogoDarkFile', preview: 'logoDarkPreview', remove: 'logoDarkRemove',
+            error: 'settingsError', max: MAX_IMAGE, label: 'Logo', boxClass: 'logo-preview dark-preview',
+            empty: (box) => { box.textContent = '—'; },
+        });
         fields.logo = pictureField({
             file: 'settingsLogoFile', preview: 'logoPreview', remove: 'logoRemove', error: 'settingsError',
             max: MAX_IMAGE, label: 'Logo', boxClass: 'logo-preview',
@@ -713,6 +778,12 @@
         $('settingsCancel').addEventListener('click', () => closeModal('settingsModal'));
         $('settingsReset').addEventListener('click', () => { $('settingsName').value = ''; });
         $('fetchBtn').addEventListener('click', startFetch);
+        for (const [id, kind] of [['colsTiles', 'tiles'], ['colsCards', 'cards']]) {
+            const select = $(id);
+            select.appendChild(new Option('Auto', '0'));
+            for (let n = COLUMN_RANGE[kind][0]; n <= COLUMN_RANGE[kind][1]; n++) select.appendChild(new Option(String(n), String(n)));
+        }
+        if (phone.addEventListener) phone.addEventListener('change', applyColumns);
         applyView();
         $('navAll').addEventListener('click', filterAll);
         $('navStarred').addEventListener('click', filterStarred);

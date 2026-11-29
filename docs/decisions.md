@@ -133,3 +133,33 @@ This is a request from the server to an address the admin chose, so:
 
 The website learns the address of the Marksman server and that someone keeps
 a bookmark of it; that is the price of the feature.
+
+## Default view (2.2)
+
+The admin chooses the view visitors see first (setting `default_view`:
+`tiles`, `cards` or `list`). A visitor who switches the view keeps that choice
+in `localStorage`; the admin's default applies only where nobody chose. This
+way the admin can present the bookmarks as a start page without taking the
+choice away from the people using it.
+
+## Buttons per row (2.2)
+
+The admin can fix the number of buttons per row for tiles (2–12) and large
+cards (1–6); 0 means automatic (as many as fit). The grid then has exactly
+that many columns, and the buttons grow with them: tiles stay square
+(`aspect-ratio`), pictures of large cards stay 16:9, and icon and text sizes
+use container query units (`cqw`) of their button, with pixel values as
+fallback for old browsers. Phones cap the number (4 tiles, 2 large cards) so a
+setting meant for a wide screen does not make the buttons unusable there. The
+columns are set through the CSSOM (`style.gridTemplateColumns`), which the
+strict CSP allows, not through a `style` attribute.
+
+## Pictures in dark mode (2.2)
+
+Many logos and icons are black on a transparent background and vanish on the
+dark theme. In dark mode, image icons, pictures and the logo therefore sit on
+a light plate (`--plate`); letter icons need none. Inverting colours with a
+CSS filter was rejected: it ruins coloured logos. For the logo of the tool,
+the admin can additionally upload a version for dark mode (setting
+`logo_dark_id`); the header holds both images and CSS shows the one that fits
+the theme, so switching the theme needs no reload.

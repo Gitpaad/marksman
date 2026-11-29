@@ -5,8 +5,9 @@ Python standard library only — no dependencies, no third-party requests.
 
 ## Features
 
-- 🔲 Three views, remembered per browser: tiles (default, icon and title),
-  large cards (picture, title and description) and list
+- 🔲 Three views: tiles (icon and title), large cards (picture, title and
+  description) and list; the admin sets the default view and how many buttons
+  per row (fewer = bigger), everyone can switch views (remembered per browser)
 - 📂 Organize bookmarks with tags (exact tag filter, combinable with search and ⭐)
 - 🔍 Full-text search across titles, URLs, descriptions, tags (SQLite FTS5, prefix match)
 - 🖼 Icons without Google: kept from browser imports, fetched from the website
@@ -20,7 +21,9 @@ Python standard library only — no dependencies, no third-party requests.
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
 - 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
-- ⚙️ The admin can rename the tool and replace its logo (header and browser tab)
+- ⚙️ The admin can rename the tool and replace its logo (header and browser tab),
+  optionally with a separate logo for dark mode
+- 🌗 Dark mode keeps dark logos, icons and pictures readable on a light plate
 
 ## Quick Start
 
@@ -68,8 +71,17 @@ Status and log: `systemctl --user status marksman`,
 
 With an admin password set, everyone with access can view, search and export,
 but only the admin can add, edit, star and delete bookmarks, upload icons and
-import, and change the name and logo of the tool (⚙️; an empty name restores
-"Marksman", "Remove logo" restores 🔖). Also under ⚙️: **Fetch missing icons**
+import, and change the name, logo and default view of the tool (⚙️; an empty
+name restores "Marksman", "Remove logo" restores 🔖). The default view is what
+visitors see first; whoever switches the view keeps their own choice in that
+browser. "Buttons per row" sets the tiles (Auto or 2–12) and the large cards
+(Auto or 1–6) per row: fewer per row makes them wider and taller, icon and text
+grow with them. Phones show at most 4 tiles or 2 large cards per row.
+
+In dark mode, a logo, icon or picture with dark content (e.g. black lettering
+on a transparent background) would vanish; they are shown on a light plate.
+For the logo there is also an optional **Logo for dark mode** (e.g. a white
+version), shown instead in dark mode, without plate. Also under ⚙️: **Fetch missing icons**
 — the server briefly opens every bookmark without an icon and takes the icon
 of the website; newly added bookmarks get their icon this way automatically.
 Icons set by hand are never replaced. Addresses on the server itself and

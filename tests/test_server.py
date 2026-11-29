@@ -495,7 +495,9 @@ class TestAdmin(ServerTestCase):
         _, body, _ = self.login()
         admin = {"X-Marksman-Admin": body["session"]}
         status, r, _ = self.call("PUT", "/api/settings", {"name": "  Team \t Links  "}, headers=admin)
-        self.assertEqual((status, r), (200, {"name": "Team Links", "logo_id": None}))
+        self.assertEqual((status, r), (200, {"name": "Team Links", "logo_id": None,
+                                             "logo_dark_id": None, "default_view": "tiles",
+                                             "columns": {"tiles": 0, "cards": 0}}))
         _, info, _ = self.call("GET", "/api/info")          # viewers see the new name
         self.assertEqual(info["name"], "Team Links")
         self.assertEqual(server.Store(self.db).name(), "Team Links")   # stored in the database
@@ -508,6 +510,63 @@ class TestAdmin(ServerTestCase):
         self.assertEqual(r["name"], "Marksman")             # empty: default again
         status, r, _ = self.call("PUT", "/api/settings", {"name": "<b>Ünïcode ✓</b>"}, headers=admin)
         self.assertEqual(r["name"], "<b>Ünïcode ✓</b>")     # stored as text; the UI uses textContent
+
+
+class TestDefaultView(ServerTestCase):
+    admin_hash = ADMIN_HASH
+
+    def test_only_admin_sets_default_view(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["default_view"], "tiles")
+        status, _, _ = self.call("PUT", "/api/settings", {"default_view": "list"})
+        self.assertEqual(status, 403)
+        _, body, _ = self.call("POST", "/api/admin/login", {"password": ADMIN_PASSWORD})
+        admin = {"X-Marksman-Admin": body["session"]}
+        status, r, _ = self.call("PUT", "/api/settings", {"default_view": "cards"}, headers=admin)
+        self.assertEqual((status, r["default_view"]), (200, "cards"))
+        _, info, _ = self.call("GET", "/api/info")              # visitors get it
+        self.assertEqual(info["default_view"], "cards")
+        self.assertEqual(server.Store(self.db).default_view(), "cards")
+        for bad in ("grid", "", None, 3, ["list"]):
+            status, _, _ = self.call("PUT", "/api/settings", {"default_view": bad}, headers=admin)
+            self.assertEqual(status, 400, repr(bad))
+        # A bad view changes nothing, not even the name sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"default_view": "grid", "name": "New"},
+                                 headers=admin)
+        self.assertEqual(status, 400)
+        self.assertEqual(server.Store(self.db).name(), "Marksman")
+        status, r, _ = self.call("PUT", "/api/settings", {"default_view": "list", "name": "New"},
+                                 headers=admin)
+        self.assertEqual((r["default_view"], r["name"]), ("list", "New"))
+
+
+class TestColumns(ServerTestCase):
+    admin_hash = ADMIN_HASH
+
+    def test_buttons_per_row(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["columns"], {"tiles": 0, "cards": 0})      # automatic
+        status, _, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 4}})
+        self.assertEqual(status, 403)
+        _, body, _ = self.call("POST", "/api/admin/login", {"password": ADMIN_PASSWORD})
+        admin = {"X-Marksman-Admin": body["session"]}
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 4}}, headers=admin)
+        self.assertEqual((status, r["columns"]), (200, {"tiles": 4, "cards": 0}))
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"cards": 2}}, headers=admin)
+        self.assertEqual(r["columns"], {"tiles": 4, "cards": 2})            # partial update
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["columns"], {"tiles": 4, "cards": 2})        # visitors get it
+        for bad in ({"tiles": 1}, {"tiles": 13}, {"cards": 7}, {"list": 2}, {"tiles": "4"},
+                    {"tiles": True}, {"tiles": 2.5}, {}, [], "4", None):
+            status, _, _ = self.call("PUT", "/api/settings", {"columns": bad}, headers=admin)
+            self.assertEqual(status, 400, repr(bad))
+        # A bad value changes nothing, not even the name sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"columns": {"cards": 9}, "name": "X"},
+                                 headers=admin)
+        self.assertEqual((status, server.Store(self.db).name()), (400, "Marksman"))
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 0, "cards": 0}},
+                                 headers=admin)
+        self.assertEqual(r["columns"], {"tiles": 0, "cards": 0})            # back to automatic
 
 
 class TestAdminOff(ServerTestCase):
@@ -630,6 +689,29 @@ class TestPicturesAndLogo(ServerTestCase):
         # Removing it goes back to the default logo and frees the data.
         status, r, _ = self.call("PUT", "/api/settings", {"logo": None}, headers=self.admin)
         self.assertEqual(r["logo_id"], None)
+        self.assertEqual(self.icons_in_db(), 0)
+
+    def test_logo_for_dark_mode(self):
+        status, _, _ = self.call("PUT", "/api/settings", {"logo_dark": PNG_URL})
+        self.assertEqual(status, 403)
+        status, r, _ = self.call("PUT", "/api/settings",
+                                 {"logo": PNG_URL, "logo_dark": _png_data_url(5)}, headers=self.admin)
+        self.assertEqual(status, 200, r)
+        self.assertIsNotNone(r["logo_dark_id"])
+        self.assertNotEqual(r["logo_id"], r["logo_dark_id"])
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual((info["logo_id"], info["logo_dark_id"]), (r["logo_id"], r["logo_dark_id"]))
+        # A bad dark logo changes nothing, not even the normal logo sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"logo": None, "logo_dark": "nope"},
+                                 headers=self.admin)
+        self.assertEqual(status, 415)
+        self.assertEqual(server.Store(self.db).logo_id(), r["logo_id"])
+        # Removing the normal logo keeps the dark one and its data.
+        status, r2, _ = self.call("PUT", "/api/settings", {"logo": None}, headers=self.admin)
+        self.assertEqual((r2["logo_id"], r2["logo_dark_id"]), (None, r["logo_dark_id"]))
+        self.assertEqual(self.icons_in_db(), 1)
+        status, r3, _ = self.call("PUT", "/api/settings", {"logo_dark": None}, headers=self.admin)
+        self.assertIsNone(r3["logo_dark_id"])
         self.assertEqual(self.icons_in_db(), 0)
 
     def test_logo_survives_cleanup_of_bookmark_pictures(self):
