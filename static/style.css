@@ -181,7 +181,7 @@ main { margin-left:220px; padding:72px 24px 24px; }
 .modal-box h2 { margin-bottom:20px; font-size:18px; }
 .form-group { margin-bottom:14px; }
 .form-group label { display:block; font-size:12px; font-weight:600; color:var(--dim); margin-bottom:4px; }
-.form-group input:not([type="file"]), .form-group textarea {
+.form-group input:not([type="file"]), .form-group textarea, .form-group select {
     width:100%; background:var(--input); border:1px solid var(--border);
     color:var(--text); padding:10px; border-radius:6px; font-size:14px;
 }

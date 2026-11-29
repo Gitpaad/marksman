@@ -133,3 +133,11 @@ This is a request from the server to an address the admin chose, so:
 
 The website learns the address of the Marksman server and that someone keeps
 a bookmark of it; that is the price of the feature.
+
+## Default view (2.2)
+
+The admin chooses the view visitors see first (setting `default_view`:
+`tiles`, `cards` or `list`). A visitor who switches the view keeps that choice
+in `localStorage`; the admin's default applies only where nobody chose. This
+way the admin can present the bookmarks as a start page without taking the
+choice away from the people using it.

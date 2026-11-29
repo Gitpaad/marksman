@@ -73,8 +73,9 @@ English.
 - Why it is the way it is: `docs/decisions.md`
 - Server, API, schema, security checks: `server.py`
 - UI: `static/index.html`, `static/app.js`, `static/style.css` (views tiles
-  (default), large cards with picture and description, list; per browser.
-  Name and logo of the tool from `/api/info`, changed via `PUT /api/settings`)
+  (default), large cards with picture and description, list; own choice per
+  browser, otherwise the admin's default view. Name, logo and default view of
+  the tool from `/api/info`, changed via `PUT /api/settings`)
 - Tests: `python3 -m unittest discover -s tests -t .`
   (`tests/test_server.py` starts the server with a temporary database)
 - CI: `.github/workflows/tests.yml` (Python 3.9 and current)

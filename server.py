@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -58,6 +58,8 @@ MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
 DEFAULT_NAME = "Marksman"
 MAX_NAME = 60
+VIEWS = ("tiles", "cards", "list")      # tiles, large cards, list
+DEFAULT_VIEW = "tiles"
 
 ALLOWED_SCHEMES = ("http", "https", "ftp", "mailto")
 TOKEN_HEADER = "X-Marksman-Token"
@@ -304,6 +306,33 @@ class Store:
         finally:
             conn.close()
         return row["value"] if row else DEFAULT_NAME
+
+    def default_view(self) -> str:
+        """View for visitors who have not chosen one themselves (set by the admin)."""
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'default_view'").fetchone()
+        finally:
+            conn.close()
+        return row["value"] if row and row["value"] in VIEWS else DEFAULT_VIEW
+
+    @staticmethod
+    def clean_view(value: Any) -> str:
+        if value not in VIEWS:
+            raise ApiError(HTTPStatus.BAD_REQUEST,
+                           f"'default_view' must be one of: {', '.join(VIEWS)}.")
+        return value
+
+    def set_default_view(self, value: Any) -> str:
+        view = self.clean_view(value)
+        conn = self.connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('default_view', ?)",
+                         (view,))
+            conn.commit()
+        finally:
+            conn.close()
+        return view
 
     def logo_id(self) -> Optional[int]:
         conn = self.connect()
@@ -1331,20 +1360,28 @@ class Handler(BaseHTTPRequestHandler):
                              "admin_enabled": self.server.admin.enabled,
                              "can_edit": self._is_admin(), "name": store.name(),
                              "logo_id": store.logo_id(),
-                             "fetch_icons": self.server.fetcher is not None})
+                             "fetch_icons": self.server.fetcher is not None,
+                             "default_view": store.default_view()})
             return
         if path == "/api/settings" and method == "PUT":
             self._require_admin()
             body = self._read_json()
-            if "name" not in body and "logo" not in body:
-                raise ApiError(HTTPStatus.BAD_REQUEST, "Nothing to change ('name', 'logo').")
+            if not any(k in body for k in ("name", "logo", "default_view")):
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               "Nothing to change ('name', 'logo', 'default_view').")
+            # Check first: a bad value changes nothing.
             if "name" in body:
-                store.clean_name(body["name"])      # check first: a bad name changes nothing
-            if "logo" in body:                      # a bad logo raises before the name is set
+                store.clean_name(body["name"])
+            if "default_view" in body:
+                store.clean_view(body["default_view"])
+            if "logo" in body:                      # a bad logo raises before the rest is set
                 store.set_logo(body["logo"])
             if "name" in body:
                 store.set_name(body["name"])
-            self._send_json({"name": store.name(), "logo_id": store.logo_id()})
+            if "default_view" in body:
+                store.set_default_view(body["default_view"])
+            self._send_json({"name": store.name(), "logo_id": store.logo_id(),
+                             "default_view": store.default_view()})
             return
         if path == "/api/admin/login" and method == "POST":
             session = self.server.admin.login(self._read_json().get("password"),

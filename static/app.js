@@ -162,7 +162,18 @@
     }
 
     // ---- view: tiles (default), cards (large) or list ----------------------
-    let view = VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : 'tiles';
+    // Own choice of this browser, otherwise the default view set by the admin.
+    let defaultView = 'tiles';
+    const ownView = () => (VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : null);
+    let view = ownView() || defaultView;
+
+    function useDefaultView(v) {
+        defaultView = VIEWS.includes(v) ? v : 'tiles';
+        if (ownView() || view === defaultView) return false;
+        view = defaultView;
+        applyView();
+        return true;
+    }
 
     function applyView() {
         $('bmList').classList.toggle('tiles', view === 'tiles');
@@ -375,6 +386,7 @@
         $('settingsError').textContent = '';
         fields.logo.reset(logoId);
         $('fetchGroup').classList.toggle('hidden', !fetchIcons);
+        $('settingsView').value = defaultView;
         $('fetchStatus').textContent = '';
         openModal('settingsModal');
         $('settingsName').focus();
@@ -382,13 +394,14 @@
 
     async function saveSettings(ev) {
         ev.preventDefault();
-        const body = { name: $('settingsName').value };
+        const body = { name: $('settingsName').value, default_view: $('settingsView').value };
         if (fields.logo.pending) body.logo = fields.logo.pending;
         else if (fields.logo.removed) body.logo = null;
         try {
             const r = await api('/api/settings', { method: 'PUT', json: body });
             applyName(r.name);
             applyLogo(r.logo_id);
+            if (useDefaultView(r.default_view)) load(false);
         } catch (e) {
             $('settingsError').textContent = e.message;
             return;
@@ -458,6 +471,7 @@
             applyName(info.name);
             applyLogo(info.logo_id);
             fetchIcons = !!info.fetch_icons;
+            useDefaultView(info.default_view);
             if (info.admin_enabled && !info.can_edit) session(null);
             return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
         } catch (e) { fail(e); return false; }
