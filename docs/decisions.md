@@ -141,3 +141,15 @@ The admin chooses the view visitors see first (setting `default_view`:
 in `localStorage`; the admin's default applies only where nobody chose. This
 way the admin can present the bookmarks as a start page without taking the
 choice away from the people using it.
+
+## Buttons per row (2.2)
+
+The admin can fix the number of buttons per row for tiles (2–12) and large
+cards (1–6); 0 means automatic (as many as fit). The grid then has exactly
+that many columns, and the buttons grow with them: tiles stay square
+(`aspect-ratio`), pictures of large cards stay 16:9, and icon and text sizes
+use container query units (`cqw`) of their button, with pixel values as
+fallback for old browsers. Phones cap the number (4 tiles, 2 large cards) so a
+setting meant for a wide screen does not make the buttons unusable there. The
+columns are set through the CSSOM (`style.gridTemplateColumns`), which the
+strict CSP allows, not through a `style` attribute.

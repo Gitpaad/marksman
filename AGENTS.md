@@ -74,8 +74,9 @@ English.
 - Server, API, schema, security checks: `server.py`
 - UI: `static/index.html`, `static/app.js`, `static/style.css` (views tiles
   (default), large cards with picture and description, list; own choice per
-  browser, otherwise the admin's default view. Name, logo and default view of
-  the tool from `/api/info`, changed via `PUT /api/settings`)
+  browser, otherwise the admin's default view; buttons per row set by the
+  admin, sizes scale with container query units. Name, logo, default view and
+  columns from `/api/info`, changed via `PUT /api/settings`)
 - Tests: `python3 -m unittest discover -s tests -t .`
   (`tests/test_server.py` starts the server with a temporary database)
 - CI: `.github/workflows/tests.yml` (Python 3.9 and current)

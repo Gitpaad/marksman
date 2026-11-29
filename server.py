@@ -60,6 +60,8 @@ DEFAULT_NAME = "Marksman"
 MAX_NAME = 60
 VIEWS = ("tiles", "cards", "list")      # tiles, large cards, list
 DEFAULT_VIEW = "tiles"
+#: Buttons per row the admin may choose per view; 0 = automatic (as many as fit).
+COLUMNS = {"tiles": (2, 12), "cards": (1, 6)}
 
 ALLOWED_SCHEMES = ("http", "https", "ftp", "mailto")
 TOKEN_HEADER = "X-Marksman-Token"
@@ -333,6 +335,52 @@ class Store:
         finally:
             conn.close()
         return view
+
+    def columns(self) -> Dict[str, int]:
+        conn = self.connect()
+        try:
+            rows = conn.execute("SELECT key, value FROM settings WHERE key LIKE 'columns_%'").fetchall()
+        finally:
+            conn.close()
+        stored = {r["key"][len("columns_"):]: r["value"] for r in rows}
+        out = {}
+        for view, (low, high) in COLUMNS.items():
+            try:
+                n = int(stored.get(view, 0))
+            except ValueError:
+                n = 0
+            out[view] = n if low <= n <= high else 0
+        return out
+
+    @staticmethod
+    def clean_columns(value: Any) -> Dict[str, int]:
+        if not isinstance(value, dict) or not value:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "'columns' must be an object such as {\"tiles\": 6}.")
+        out = {}
+        for view, n in value.items():
+            if view not in COLUMNS:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"No columns for view '{view}'.")
+            low, high = COLUMNS[view]
+            if isinstance(n, bool) or not isinstance(n, int) or not (n == 0 or low <= n <= high):
+                raise ApiError(HTTPStatus.BAD_REQUEST,
+                               f"Buttons per row for '{view}': 0 (automatic) or {low} to {high}.")
+            out[view] = n
+        return out
+
+    def set_columns(self, value: Any) -> Dict[str, int]:
+        columns = self.clean_columns(value)
+        conn = self.connect()
+        try:
+            for view, n in columns.items():
+                if n:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                                 (f"columns_{view}", str(n)))
+                else:
+                    conn.execute("DELETE FROM settings WHERE key = ?", (f"columns_{view}",))
+            conn.commit()
+        finally:
+            conn.close()
+        return self.columns()
 
     def logo_id(self) -> Optional[int]:
         conn = self.connect()
@@ -1361,27 +1409,32 @@ class Handler(BaseHTTPRequestHandler):
                              "can_edit": self._is_admin(), "name": store.name(),
                              "logo_id": store.logo_id(),
                              "fetch_icons": self.server.fetcher is not None,
-                             "default_view": store.default_view()})
+                             "default_view": store.default_view(),
+                             "columns": store.columns()})
             return
         if path == "/api/settings" and method == "PUT":
             self._require_admin()
             body = self._read_json()
-            if not any(k in body for k in ("name", "logo", "default_view")):
+            if not any(k in body for k in ("name", "logo", "default_view", "columns")):
                 raise ApiError(HTTPStatus.BAD_REQUEST,
-                               "Nothing to change ('name', 'logo', 'default_view').")
+                               "Nothing to change ('name', 'logo', 'default_view', 'columns').")
             # Check first: a bad value changes nothing.
             if "name" in body:
                 store.clean_name(body["name"])
             if "default_view" in body:
                 store.clean_view(body["default_view"])
+            if "columns" in body:
+                store.clean_columns(body["columns"])
             if "logo" in body:                      # a bad logo raises before the rest is set
                 store.set_logo(body["logo"])
             if "name" in body:
                 store.set_name(body["name"])
             if "default_view" in body:
                 store.set_default_view(body["default_view"])
+            if "columns" in body:
+                store.set_columns(body["columns"])
             self._send_json({"name": store.name(), "logo_id": store.logo_id(),
-                             "default_view": store.default_view()})
+                             "default_view": store.default_view(), "columns": store.columns()})
             return
         if path == "/api/admin/login" and method == "POST":
             session = self.server.admin.login(self._read_json().get("password"),

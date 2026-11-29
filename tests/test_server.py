@@ -496,7 +496,8 @@ class TestAdmin(ServerTestCase):
         admin = {"X-Marksman-Admin": body["session"]}
         status, r, _ = self.call("PUT", "/api/settings", {"name": "  Team \t Links  "}, headers=admin)
         self.assertEqual((status, r), (200, {"name": "Team Links", "logo_id": None,
-                                             "default_view": "tiles"}))
+                                             "default_view": "tiles",
+                                             "columns": {"tiles": 0, "cards": 0}}))
         _, info, _ = self.call("GET", "/api/info")          # viewers see the new name
         self.assertEqual(info["name"], "Team Links")
         self.assertEqual(server.Store(self.db).name(), "Team Links")   # stored in the database
@@ -537,6 +538,35 @@ class TestDefaultView(ServerTestCase):
         status, r, _ = self.call("PUT", "/api/settings", {"default_view": "list", "name": "New"},
                                  headers=admin)
         self.assertEqual((r["default_view"], r["name"]), ("list", "New"))
+
+
+class TestColumns(ServerTestCase):
+    admin_hash = ADMIN_HASH
+
+    def test_buttons_per_row(self):
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["columns"], {"tiles": 0, "cards": 0})      # automatic
+        status, _, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 4}})
+        self.assertEqual(status, 403)
+        _, body, _ = self.call("POST", "/api/admin/login", {"password": ADMIN_PASSWORD})
+        admin = {"X-Marksman-Admin": body["session"]}
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 4}}, headers=admin)
+        self.assertEqual((status, r["columns"]), (200, {"tiles": 4, "cards": 0}))
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"cards": 2}}, headers=admin)
+        self.assertEqual(r["columns"], {"tiles": 4, "cards": 2})            # partial update
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual(info["columns"], {"tiles": 4, "cards": 2})        # visitors get it
+        for bad in ({"tiles": 1}, {"tiles": 13}, {"cards": 7}, {"list": 2}, {"tiles": "4"},
+                    {"tiles": True}, {"tiles": 2.5}, {}, [], "4", None):
+            status, _, _ = self.call("PUT", "/api/settings", {"columns": bad}, headers=admin)
+            self.assertEqual(status, 400, repr(bad))
+        # A bad value changes nothing, not even the name sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"columns": {"cards": 9}, "name": "X"},
+                                 headers=admin)
+        self.assertEqual((status, server.Store(self.db).name()), (400, "Marksman"))
+        status, r, _ = self.call("PUT", "/api/settings", {"columns": {"tiles": 0, "cards": 0}},
+                                 headers=admin)
+        self.assertEqual(r["columns"], {"tiles": 0, "cards": 0})            # back to automatic
 
 
 class TestAdminOff(ServerTestCase):

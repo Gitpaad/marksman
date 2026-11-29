@@ -167,6 +167,19 @@
     const ownView = () => (VIEWS.includes(store(VIEW_KEY)) ? store(VIEW_KEY) : null);
     let view = ownView() || defaultView;
 
+    // Buttons per row set by the admin (0 = automatic); phones get at most a few.
+    let columns = { tiles: 0, cards: 0 };
+    const COLUMN_RANGE = { tiles: [2, 12], cards: [1, 6] };
+    const PHONE_MAX = { tiles: 4, cards: 2 };
+    const phone = window.matchMedia ? matchMedia('(max-width:768px)') : { matches: false };
+
+    function applyColumns() {
+        const n = view === 'list' ? 0 : (columns[view] || 0);
+        const count = n && phone.matches ? Math.min(n, PHONE_MAX[view]) : n;
+        // CSSOM, not a style attribute: allowed by the strict CSP.
+        $('bmList').style.gridTemplateColumns = count ? 'repeat(' + count + ', minmax(0, 1fr))' : '';
+    }
+
     function useDefaultView(v) {
         defaultView = VIEWS.includes(v) ? v : 'tiles';
         if (ownView() || view === defaultView) return false;
@@ -183,6 +196,7 @@
             b.classList.toggle('active', on);
             b.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
+        applyColumns();
     }
     function setView(v) {
         if (!VIEWS.includes(v) || v === view) return;
@@ -387,6 +401,8 @@
         fields.logo.reset(logoId);
         $('fetchGroup').classList.toggle('hidden', !fetchIcons);
         $('settingsView').value = defaultView;
+        $('colsTiles').value = String(columns.tiles || 0);
+        $('colsCards').value = String(columns.cards || 0);
         $('fetchStatus').textContent = '';
         openModal('settingsModal');
         $('settingsName').focus();
@@ -394,13 +410,19 @@
 
     async function saveSettings(ev) {
         ev.preventDefault();
-        const body = { name: $('settingsName').value, default_view: $('settingsView').value };
+        const body = {
+            name: $('settingsName').value,
+            default_view: $('settingsView').value,
+            columns: { tiles: Number($('colsTiles').value), cards: Number($('colsCards').value) },
+        };
         if (fields.logo.pending) body.logo = fields.logo.pending;
         else if (fields.logo.removed) body.logo = null;
         try {
             const r = await api('/api/settings', { method: 'PUT', json: body });
             applyName(r.name);
             applyLogo(r.logo_id);
+            columns = r.columns;
+            applyColumns();
             if (useDefaultView(r.default_view)) load(false);
         } catch (e) {
             $('settingsError').textContent = e.message;
@@ -471,6 +493,7 @@
             applyName(info.name);
             applyLogo(info.logo_id);
             fetchIcons = !!info.fetch_icons;
+            if (info.columns) { columns = info.columns; applyColumns(); }
             useDefaultView(info.default_view);
             if (info.admin_enabled && !info.can_edit) session(null);
             return setRole({ adminEnabled: !!info.admin_enabled, canEdit: !!info.can_edit });
@@ -727,6 +750,12 @@
         $('settingsCancel').addEventListener('click', () => closeModal('settingsModal'));
         $('settingsReset').addEventListener('click', () => { $('settingsName').value = ''; });
         $('fetchBtn').addEventListener('click', startFetch);
+        for (const [id, kind] of [['colsTiles', 'tiles'], ['colsCards', 'cards']]) {
+            const select = $(id);
+            select.appendChild(new Option('Auto', '0'));
+            for (let n = COLUMN_RANGE[kind][0]; n <= COLUMN_RANGE[kind][1]; n++) select.appendChild(new Option(String(n), String(n)));
+        }
+        if (phone.addEventListener) phone.addEventListener('change', applyColumns);
         applyView();
         $('navAll').addEventListener('click', filterAll);
         $('navStarred').addEventListener('click', filterStarred);

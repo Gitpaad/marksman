@@ -112,10 +112,12 @@ main { margin-left:220px; padding:72px 24px 24px; }
 
 /* Tile view (default): big buttons with icon and title below */
 .bm-list.tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(124px, 1fr)); gap:12px; }
-.tile-wrap { position:relative; }
+.tile-wrap { position:relative; min-width:0; }
 .tile {
-    display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:10px;
-    height:100%; min-height:124px; padding:18px 10px 14px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8%;
+    /* Square from the width alone: a min-height would become a min-width here. */
+    aspect-ratio:1 / 1; padding:8%; min-width:0; overflow:hidden;
+    container-type:inline-size;   /* icon and title grow with the tile (cqw) */
     background:var(--card); border:1px solid var(--border); border-radius:14px;
     color:inherit; text-decoration:none; text-align:center;
     transition:border-color 0.15s, transform 0.15s, box-shadow 0.15s;
@@ -123,11 +125,12 @@ main { margin-left:220px; padding:72px 24px 24px; }
 .tile:hover, .tile:focus-visible { border-color:var(--accent); transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,0.18); outline:none; }
 .tile-icon {
     width:52px; height:52px; border-radius:12px; flex-shrink:0; object-fit:contain;
+    width:40cqw; height:40cqw; border-radius:22%;
     display:inline-flex; align-items:center; justify-content:center;
-    font-size:24px; font-weight:800; color:#fff; text-transform:uppercase; user-select:none;
+    font-size:24px; font-size:18cqw; font-weight:800; color:#fff; text-transform:uppercase; user-select:none;
 }
 .tile-title {
-    font-size:13px; font-weight:600; line-height:1.3; max-width:100%;
+    font-size:13px; font-size:clamp(12px, 9.5cqw, 24px); font-weight:600; line-height:1.3; max-width:100%;
     overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word;
 }
 .tile-actions { position:absolute; top:6px; right:6px; display:flex; gap:4px; }
@@ -143,6 +146,7 @@ main { margin-left:220px; padding:72px 24px 24px; }
 /* Large view: picture on top, title and description below */
 .bm-list.cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:16px; }
 .big {
+    container-type:inline-size;   /* picture, icon and text grow with the card (cqw) */
     display:flex; flex-direction:column; height:100%; overflow:hidden;
     background:var(--card); border:1px solid var(--border); border-radius:16px;
     color:inherit; text-decoration:none;
@@ -150,21 +154,22 @@ main { margin-left:220px; padding:72px 24px 24px; }
 }
 .big:hover, .big:focus-visible { border-color:var(--accent); transform:translateY(-2px); box-shadow:0 8px 22px rgba(0,0,0,0.2); outline:none; }
 .big-picture {
-    height:150px; display:flex; align-items:center; justify-content:center; padding:14px;
+    aspect-ratio:16 / 9; display:flex; align-items:center; justify-content:center; padding:6%;
     background:var(--bg); border-bottom:1px solid var(--border);
 }
 .big-image { max-width:100%; max-height:100%; object-fit:contain; display:block; }
 .big-icon {
     width:76px; height:76px; border-radius:18px; object-fit:contain;
+    width:28cqw; height:28cqw; border-radius:22%;
     display:inline-flex; align-items:center; justify-content:center;
-    font-size:34px; font-weight:800; color:#fff; text-transform:uppercase; user-select:none;
+    font-size:34px; font-size:13cqw; font-weight:800; color:#fff; text-transform:uppercase; user-select:none;
 }
 .big-body { display:flex; flex-direction:column; gap:6px; padding:12px 14px 16px; }
 .big-title {
-    font-size:15px; font-weight:700; line-height:1.3;
+    font-size:15px; font-size:clamp(15px, 5.5cqw, 28px); font-weight:700; line-height:1.3;
     overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word;
 }
-.big-desc, .big-host { font-size:13px; color:var(--dim); line-height:1.4; }
+.big-desc, .big-host { font-size:13px; font-size:clamp(13px, 4.2cqw, 19px); color:var(--dim); line-height:1.4; }
 .big-desc { overflow:hidden; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; word-break:break-word; }
 
 .empty { text-align:center; padding:60px; opacity:0.4; }
@@ -194,6 +199,8 @@ main { margin-left:220px; padding:72px 24px 24px; }
 .form-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:16px; }
 .import-result { margin-top:12px; font-size:13px; }
 .fetch-status { font-size:12px; color:var(--dim); }
+.form-group label.inline { display:inline-flex; align-items:center; gap:6px; margin:0 12px 0 0; font-size:13px; color:var(--text); }
+.form-group label.inline select { width:auto; padding:6px 8px; }
 
 @media (max-width:768px) {
     .sidebar { display:none; }
@@ -206,10 +213,7 @@ main { margin-left:220px; padding:72px 24px 24px; }
     .btn { padding:8px 10px; }
     .bm-card { padding:12px; gap:10px; }
     .bm-list.tiles { grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:8px; }
-    .tile { min-height:104px; padding:14px 6px 10px; }
-    .tile-icon { width:44px; height:44px; font-size:20px; }
     .bm-list.cards { grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:10px; }
-    .big-picture { height:110px; padding:10px; }
-    .big-icon { width:60px; height:60px; font-size:28px; }
+
     .logo-img { height:28px; max-width:110px; }
 }
