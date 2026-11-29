@@ -251,9 +251,17 @@
         return wrap;
     }
 
+    // User links: everyone may change them. Admin links (pinned): only the admin.
+    const canChange = (b) => role.canEdit || !b.pinned;
+
     function editActions(b, cls) {
         const actions = el('div', cls);
-        if (role.canEdit) {
+        if (b.pinned) {
+            const lock = el('span', 'pin-badge', '🔒');
+            lock.title = 'Admin link: only the admin can change or delete it';
+            actions.appendChild(lock);
+        }
+        if (canChange(b)) {
             actions.appendChild(button('star-btn' + (b.starred ? ' starred' : ''), b.starred ? '⭐' : '☆',
                 b.starred ? 'Unstar' : 'Star', () => toggleStar(b)));
             actions.appendChild(button('btn btn-sm btn-ghost', '✏️', 'Edit', () => editBookmark(b.id)));
@@ -497,7 +505,8 @@
     function setRole(r) {
         const changed = r.canEdit !== role.canEdit;
         role = r;
-        $('addBtn').classList.toggle('hidden', !role.canEdit);
+        $('addBtn').classList.toggle('hidden', false);     // everyone may add user links
+        $('pinnedGroup').classList.toggle('hidden', !role.canEdit);
         $('importBtn').classList.toggle('hidden', !role.canEdit);
         $('adminBtn').classList.toggle('hidden', !role.adminEnabled);
         $('adminBtn').textContent = role.canEdit ? '🔓 Logout' : '🔒 Admin';
@@ -627,6 +636,8 @@
         $('editTitle').value = b ? b.title : '';
         $('editDesc').value = b ? b.description : '';
         $('editTags').value = b ? b.tags.split(',').join(', ') : '';
+        // New links of the admin are admin links by default (in admin mode).
+        $('editPinned').checked = b ? !!b.pinned : role.adminEnabled && role.canEdit;
         fields.icon.reset(b && b.icon_id);
         fields.image.reset(b && b.image_id);
     }
@@ -654,6 +665,7 @@
             title: $('editTitle').value,
             description: $('editDesc').value,
             tags: $('editTags').value,
+            ...(role.canEdit ? { pinned: $('editPinned').checked } : {}),
         };
         if (!body.url) { $('editError').textContent = 'URL is required.'; $('editUrl').focus(); return; }
         try {
@@ -673,7 +685,8 @@
         closeModal('editModal');
         refresh();
         // A new bookmark without own icon: the server fetches it; show it when there.
-        if (!id && fetchIcons && !fields.icon.pending) pollFetch();
+        // Only the admin's new links get their icon fetched automatically.
+        if (!id && fetchIcons && role.canEdit && !fields.icon.pending) pollFetch();
     }
 
     async function deleteBookmark(b) {

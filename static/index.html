@@ -57,6 +57,10 @@
         <div class="form-group"><label for="editTitle">Title</label><input id="editTitle" placeholder="Bookmark title" maxlength="500"></div>
         <div class="form-group"><label for="editDesc">Description</label><textarea id="editDesc" placeholder="Optional description" maxlength="5000"></textarea></div>
         <div class="form-group"><label for="editTags">Tags (comma separated)</label><input id="editTags" placeholder="dev, python, cool"></div>
+        <div class="form-group hidden" id="pinnedGroup">
+            <label class="check" for="editPinned"><input type="checkbox" id="editPinned"> 🔒 Admin link</label>
+            <div class="hint">Admin links are always there and come first; only the admin can change or delete them. Other links can be added and changed by everyone.</div>
+        </div>
         <div class="form-group">
             <label for="editIconFile">Icon</label>
             <div class="icon-row">

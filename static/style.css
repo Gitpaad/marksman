@@ -219,6 +219,9 @@ main { margin-left:220px; padding:72px 24px 24px; }
 .form-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:16px; }
 .import-result { margin-top:12px; font-size:13px; }
 .fetch-status { font-size:12px; color:var(--dim); }
+.form-group label.check { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--text); cursor:pointer; }
+.form-group label.check input { width:auto; }
+.pin-badge { font-size:12px; opacity:0.8; align-self:center; user-select:none; }
 .form-group label.inline { display:inline-flex; align-items:center; gap:6px; margin:0 12px 0 0; font-size:13px; color:var(--text); }
 .form-group label.inline select { width:auto; padding:6px 8px; }
 

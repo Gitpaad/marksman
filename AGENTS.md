@@ -23,7 +23,7 @@ English.
   fetched from the bookmarked website itself (never via a third party);
   otherwise the UI draws a letter icon.
 - Fetching from websites only in `find_icon`/`fetch_url` (`server.py`):
-  started by the admin button or when a bookmark is added, in background
+  started by the admin button or when the admin adds a bookmark, in background
   workers, only `http`/`https`, connection pinned to the checked IP address
   (`fetch_ip_allowed`: no loopback, link-local, multicast or reserved
   addresses), size and time limits, only content that sniffs as an image is
@@ -37,9 +37,12 @@ English.
   with `hmac.compare_digest`. Writing requests only as `application/json`
   with our own `Origin`; the `Host` header is checked (DNS rebinding). No
   CORS. Default bind address `127.0.0.1`.
-- Admin mode: with `MARKSMAN_ADMIN_HASH` set, every writing endpoint calls
-  `_require_admin()` (header `X-Marksman-Admin`, session from
-  `/api/admin/login`); reading stays open to everyone with access. Only the
+- Admin mode: with `MARKSMAN_ADMIN_HASH` set, settings, import and the icon
+  fetch call `_require_admin()` (header `X-Marksman-Admin`, session from
+  `/api/admin/login`). Bookmarks: admin links (`pinned`) only via
+  `_require_edit()` = admin; user links everyone with access may add, change
+  and delete; only the admin sets `pinned` (`_check_pin`). Reading stays open
+  to everyone with access. Only the
   PBKDF2 hash is stored, never the password; the hash comes from the
   environment only. A wrong admin password answers 403 (401 means "access
   token wrong" to the UI). `service-install.sh` requires an admin password.

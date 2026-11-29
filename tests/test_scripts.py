@@ -237,12 +237,14 @@ class TestServiceFlow(unittest.TestCase):
             self._get("/api/tags")
         self.assertTrue(db.is_file())
 
-        # Viewers read, only the admin edits.
-        status, _ = self._post("/api/bookmarks", {"url": "https://example.com"}, token)
+        # Visitors add user links; admin links need the admin password.
+        status, _ = self._post("/api/bookmarks", {"url": "https://example.com/u"}, token)
+        self.assertEqual(status, 201)
+        status, _ = self._post("/api/bookmarks", {"url": "https://example.com", "pinned": True}, token)
         self.assertEqual(status, 403)
         status, body = self._post("/api/admin/login", {"password": self.admin_password}, token)
         self.assertEqual(status, 200, body)
-        status, _ = self._post("/api/bookmarks", {"url": "https://example.com"}, token,
+        status, _ = self._post("/api/bookmarks", {"url": "https://example.com", "pinned": True}, token,
                                body["session"])
         self.assertEqual(status, 201)
 
