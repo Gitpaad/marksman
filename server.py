@@ -14,10 +14,12 @@ import base64
 import binascii
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import logging
 import os
+import queue
 import re
 import secrets
 import socket
@@ -30,9 +32,9 @@ from html.parser import HTMLParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -45,6 +47,7 @@ logger = logging.getLogger("marksman")
 
 MAX_REQUEST_BYTES = 20 * 1024 * 1024   # browser exports with icons can be large
 MAX_ICON_BYTES = 256 * 1024
+MAX_IMAGE_BYTES = 1024 * 1024    # picture of a bookmark (large view) and logo of the tool
 MAX_URL = 4096
 MAX_TITLE = 500
 MAX_DESCRIPTION = 5000
@@ -182,6 +185,8 @@ class Store:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(bookmarks)")}
         if "icon_id" not in columns:
             conn.execute("ALTER TABLE bookmarks ADD COLUMN icon_id INTEGER")
+        if "image_id" not in columns:          # 2.1: picture for the large view
+            conn.execute("ALTER TABLE bookmarks ADD COLUMN image_id INTEGER")
         # Version 1 stored third-party favicon URLs; they are no longer used.
         conn.execute("UPDATE bookmarks SET favicon = '' WHERE favicon != ''")
         # Version 1 stored tags as typed ("a, b"); normalise for exact matching.
@@ -300,7 +305,33 @@ class Store:
             conn.close()
         return row["value"] if row else DEFAULT_NAME
 
-    def set_name(self, value: Any) -> str:
+    def logo_id(self) -> Optional[int]:
+        conn = self.connect()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'logo_id'").fetchone()
+        finally:
+            conn.close()
+        return int(row["value"]) if row else None
+
+    def set_logo(self, payload: Any) -> Optional[int]:
+        """Logo of the tool: a data URL, or None/'' to go back to the default logo."""
+        conn = self.connect()
+        try:
+            if payload in (None, ""):
+                conn.execute("DELETE FROM settings WHERE key = 'logo_id'")
+            else:
+                mime, data = decode_image(payload, MAX_IMAGE_BYTES, "Logo")
+                image_id = self._store_icon(conn, mime, data)
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('logo_id', ?)",
+                             (str(image_id),))
+            self._drop_orphan_icons(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        return self.logo_id()
+
+    @staticmethod
+    def clean_name(value: Any) -> str:
         if not isinstance(value, str):
             raise ApiError(HTTPStatus.BAD_REQUEST, "'name' must be text.")
         name = " ".join(value.split())           # trim, no line breaks or tabs
@@ -308,6 +339,10 @@ class Store:
             raise ApiError(HTTPStatus.BAD_REQUEST, "The name contains control characters.")
         if len(name) > MAX_NAME:
             raise ApiError(HTTPStatus.BAD_REQUEST, f"The name is longer than {MAX_NAME} characters.")
+        return name
+
+    def set_name(self, value: Any) -> str:
+        name = self.clean_name(value)
         conn = self.connect()
         try:
             if name:
@@ -341,28 +376,36 @@ class Store:
 
     def _store_icon(self, conn: sqlite3.Connection, mime: str, data: bytes) -> int:
         digest = hashlib.sha256(data).hexdigest()
-        row = conn.execute("SELECT id FROM icons WHERE sha256 = ?", (digest,)).fetchone()
-        if row:
-            return int(row["id"])
-        cur = conn.execute(
-            "INSERT INTO icons (sha256, mime, data, created_at) VALUES (?,?,?,?)",
+        # INSERT OR IGNORE, then look up: two background fetches may store the
+        # same picture at the same time (one site, one favicon).
+        conn.execute(
+            "INSERT OR IGNORE INTO icons (sha256, mime, data, created_at) VALUES (?,?,?,?)",
             (digest, mime, sqlite3.Binary(data), time.time()))
-        return int(cur.lastrowid)
+        return int(conn.execute("SELECT id FROM icons WHERE sha256 = ?", (digest,)).fetchone()["id"])
 
     @staticmethod
     def _drop_orphan_icons(conn: sqlite3.Connection) -> None:
+        # The table icons holds every stored picture: icons, large-view pictures
+        # and the logo. Each branch excludes NULL (NOT IN with NULL keeps all).
         conn.execute(
-            "DELETE FROM icons WHERE id NOT IN "
-            "(SELECT icon_id FROM bookmarks WHERE icon_id IS NOT NULL)")
+            "DELETE FROM icons WHERE id NOT IN ("
+            "SELECT icon_id FROM bookmarks WHERE icon_id IS NOT NULL "
+            "UNION SELECT image_id FROM bookmarks WHERE image_id IS NOT NULL "
+            "UNION SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'logo_id')")
 
-    def set_icon(self, bid: int, payload: Any) -> Dict[str, Any]:
-        mime, data = decode_icon(payload)
+    # Picture columns of a bookmark: (column, size limit, name in messages).
+    PICTURES = {"icon": ("icon_id", MAX_ICON_BYTES, "Icon"),
+                "image": ("image_id", MAX_IMAGE_BYTES, "Picture")}
+
+    def set_icon(self, bid: int, payload: Any, kind: str = "icon") -> Dict[str, Any]:
+        column, limit, label = self.PICTURES[kind]      # fixed set: safe in SQL
+        mime, data = decode_image(payload, limit, label)
         conn = self.connect()
         try:
             if conn.execute("SELECT 1 FROM bookmarks WHERE id = ?", (bid,)).fetchone() is None:
                 raise ApiError(HTTPStatus.NOT_FOUND, "Bookmark not found.")
             icon_id = self._store_icon(conn, mime, data)
-            conn.execute("UPDATE bookmarks SET icon_id = ?, updated_at = ? WHERE id = ?",
+            conn.execute(f"UPDATE bookmarks SET {column} = ?, updated_at = ? WHERE id = ?",
                          (icon_id, time.time(), bid))
             self._drop_orphan_icons(conn)
             conn.commit()
@@ -370,10 +413,11 @@ class Store:
             conn.close()
         return self.get(bid)
 
-    def clear_icon(self, bid: int) -> Dict[str, Any]:
+    def clear_icon(self, bid: int, kind: str = "icon") -> Dict[str, Any]:
+        column = self.PICTURES[kind][0]
         conn = self.connect()
         try:
-            cur = conn.execute("UPDATE bookmarks SET icon_id = NULL, updated_at = ? WHERE id = ?",
+            cur = conn.execute(f"UPDATE bookmarks SET {column} = NULL, updated_at = ? WHERE id = ?",
                                (time.time(), bid))
             if cur.rowcount == 0:
                 raise ApiError(HTTPStatus.NOT_FOUND, "Bookmark not found.")
@@ -382,6 +426,31 @@ class Store:
         finally:
             conn.close()
         return self.get(bid)
+
+    def without_icon(self) -> List[Tuple[int, str]]:
+        conn = self.connect()
+        try:
+            rows = conn.execute("SELECT id, url FROM bookmarks WHERE icon_id IS NULL "
+                                "AND (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY id").fetchall()
+        finally:
+            conn.close()
+        return [(r["id"], r["url"]) for r in rows]
+
+    def set_icon_if_missing(self, bid: int, mime: str, data: bytes) -> bool:
+        """Fetched icon: only for a bookmark that still has none (never over a manual one)."""
+        conn = self.connect()
+        try:
+            if conn.execute("SELECT 1 FROM bookmarks WHERE id = ? AND icon_id IS NULL",
+                            (bid,)).fetchone() is None:
+                return False
+            icon_id = self._store_icon(conn, mime, data)
+            cur = conn.execute("UPDATE bookmarks SET icon_id = ? WHERE id = ? AND icon_id IS NULL",
+                               (icon_id, bid))
+            self._drop_orphan_icons(conn)
+            conn.commit()
+            return cur.rowcount == 1
+        finally:
+            conn.close()
 
     def icon(self, icon_id: int) -> Tuple[str, bytes]:
         conn = self.connect()
@@ -412,20 +481,23 @@ class Store:
                     duplicates += 1
                     continue
                 seen.add(fields["url"])
-                icon_id = None
-                if item.get("icon"):
-                    try:
-                        icon_id = self._store_icon(conn, *decode_icon(item["icon"]))
-                    except ApiError:
-                        icon_id = None
+                pictures = {}
+                for kind, (column, limit, label) in self.PICTURES.items():
+                    pictures[column] = None
+                    if item.get(kind):
+                        try:
+                            pictures[column] = self._store_icon(
+                                conn, *decode_image(item[kind], limit, label))
+                        except ApiError:
+                            pass
                 created = timestamp(item.get("created_at"), now)
                 updated = timestamp(item.get("updated_at"), created)
                 conn.execute(
                     "INSERT INTO bookmarks (url, title, description, tags, created_at, updated_at, "
-                    "starred, icon_id) VALUES (?,?,?,?,?,?,?,?)",
+                    "starred, icon_id, image_id) VALUES (?,?,?,?,?,?,?,?,?)",
                     (fields["url"], fields.get("title") or fields["url"],
                      fields.get("description", ""), fields.get("tags", ""), created, updated,
-                     int(fields.get("starred", False)), icon_id))
+                     int(fields.get("starred", False)), pictures["icon_id"], pictures["image_id"]))
                 imported += 1
             conn.commit()
         finally:
@@ -437,18 +509,26 @@ class Store:
         conn = self.connect()
         try:
             rows = conn.execute(
-                "SELECT b.*, i.mime AS icon_mime, i.data AS icon_data FROM bookmarks b "
-                "LEFT JOIN icons i ON i.id = b.icon_id ORDER BY b.created_at DESC, b.id DESC"
+                "SELECT b.*, i.mime AS icon_mime, i.data AS icon_data, "
+                "p.mime AS image_mime, p.data AS image_data FROM bookmarks b "
+                "LEFT JOIN icons i ON i.id = b.icon_id LEFT JOIN icons p ON p.id = b.image_id "
+                "ORDER BY b.created_at DESC, b.id DESC"
             ).fetchall()
         finally:
             conn.close()
+
+        def data_url(mime: Optional[str], data: Optional[bytes]) -> Optional[str]:
+            if data is None:
+                return None
+            return f"data:{mime};base64,{base64.b64encode(bytes(data)).decode('ascii')}"
+
         out = []
         for r in rows:
             item = bookmark_out(r)
             item.pop("icon_id", None)
-            item["icon"] = (
-                f"data:{r['icon_mime']};base64,{base64.b64encode(bytes(r['icon_data'])).decode('ascii')}"
-                if r["icon_data"] is not None else None)
+            item.pop("image_id", None)
+            item["icon"] = data_url(r["icon_mime"], r["icon_data"])
+            item["image"] = data_url(r["image_mime"], r["image_data"])
             out.append(item)
         return {"app": "marksman", "version": __version__, "exported_at": time.time(),
                 "bookmarks": out}
@@ -469,6 +549,7 @@ def bookmark_out(row: sqlite3.Row) -> Dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "icon_id": row["icon_id"],
+        "image_id": row["image_id"],
     }
 
 
@@ -605,34 +686,37 @@ def sniff_image(data: bytes) -> Optional[str]:
     return None
 
 
-def decode_icon(payload: Any) -> Tuple[str, bytes]:
-    """Icon from a data URL (``data:image/png;base64,...``) or ``{"data": ...}``."""
+def decode_image(payload: Any, max_bytes: int = MAX_ICON_BYTES,
+                 label: str = "Icon") -> Tuple[str, bytes]:
+    """Picture from a data URL (``data:image/png;base64,...``) or ``{"data": ...}``."""
     if isinstance(payload, dict):
         payload = payload.get("data")
     if not isinstance(payload, str):
-        raise ApiError(HTTPStatus.BAD_REQUEST, "Icon must be a data URL.")
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"{label} must be a data URL.")
     raw = payload.strip()
     if raw.startswith("data:"):
         header, sep, raw = raw.partition(",")
         if not sep or ";base64" not in header.lower():
-            raise ApiError(HTTPStatus.BAD_REQUEST, "Icon data URL must be base64.")
-    if len(raw) > MAX_ICON_BYTES * 4 // 3 + 8:
-        raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                       f"Icon is larger than {MAX_ICON_BYTES // 1024} KB.")
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"{label} data URL must be base64.")
+    too_large = f"{label} is larger than {max_bytes // 1024} KB."
+    if len(raw) > max_bytes * 4 // 3 + 8:
+        raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, too_large)
     try:
         data = base64.b64decode(raw, validate=False)
     except (binascii.Error, ValueError):
-        raise ApiError(HTTPStatus.BAD_REQUEST, "Icon is not valid base64.") from None
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"{label} is not valid base64.") from None
     if not data:
-        raise ApiError(HTTPStatus.BAD_REQUEST, "Icon is empty.")
-    if len(data) > MAX_ICON_BYTES:
-        raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                       f"Icon is larger than {MAX_ICON_BYTES // 1024} KB.")
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"{label} is empty.")
+    if len(data) > max_bytes:
+        raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, too_large)
     mime = sniff_image(data)
     if mime is None:
         raise ApiError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
-                       "Icon must be PNG, JPEG, GIF, WebP, ICO or SVG.")
+                       f"{label} must be PNG, JPEG, GIF, WebP, ICO or SVG.")
     return mime, data
+
+
+decode_icon = decode_image   # name used up to 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +794,223 @@ def is_loopback(address: str) -> bool:
         return ipaddress.ip_address(address).is_loopback
     except ValueError:
         return False
+
+# ---------------------------------------------------------------------------
+# Icons from the websites themselves (admin button, and when adding)
+# ---------------------------------------------------------------------------
+
+FETCH_TIMEOUT = 8                  # seconds per request
+FETCH_MAX_PAGE = 1024 * 1024       # bytes of HTML read to find the icon links
+FETCH_MAX_REDIRECTS = 4
+FETCH_WORKERS = 4
+FETCH_USER_AGENT = "Mozilla/5.0 (compatible; Marksman bookmark icons)"
+#: Loopback (this machine) is refused; tests switch it on for a local web server.
+FETCH_ALLOW_LOOPBACK = False
+
+
+class FetchError(Exception):
+    pass
+
+
+def fetch_ip_allowed(ip: str) -> bool:
+    """Where the server may connect to fetch an icon.
+
+    Refused: this machine (loopback), link-local (cloud metadata such as
+    169.254.169.254), unspecified, multicast and reserved addresses.
+    Private networks stay allowed: intranet sites have icons too.
+    """
+    try:
+        addr = ipaddress.ip_address(ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    if addr.is_loopback:
+        return FETCH_ALLOW_LOOPBACK
+    return not (addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.is_reserved)
+
+
+def _resolve(host: str, port: int) -> str:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as e:
+        raise FetchError(f"cannot resolve {host}: {e}") from None
+    for info in infos:
+        ip = info[4][0]
+        if fetch_ip_allowed(ip):
+            return ip
+    raise FetchError(f"address of {host} not allowed")
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    """Connects to the checked IP address (no second DNS lookup)."""
+
+    def __init__(self, host: str, port: int, ip: str, **kw: Any) -> None:
+        super().__init__(host, port, **kw)
+        self._ip = ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, ip: str, **kw: Any) -> None:
+        super().__init__(host, port, context=ssl.create_default_context(), **kw)
+        self._ip = ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def fetch_url(url: str, max_bytes: int) -> Tuple[str, str, bytes]:
+    """GET with redirects; returns (final URL, content type, body). No cookies, no proxy."""
+    for _ in range(FETCH_MAX_REDIRECTS + 1):
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise FetchError("only http and https")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        ip = _resolve(parts.hostname, port)
+        cls = _PinnedHTTPS if parts.scheme == "https" else _PinnedHTTP
+        conn = cls(parts.hostname, port, ip, timeout=FETCH_TIMEOUT)
+        try:
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            conn.request("GET", path, headers={"User-Agent": FETCH_USER_AGENT, "Accept": "*/*"})
+            resp = conn.getresponse()
+            if resp.status in (301, 302, 303, 307, 308):
+                location = resp.getheader("Location")
+                if not location:
+                    raise FetchError("redirect without location")
+                url = urljoin(url, location)
+                continue
+            if resp.status != 200:
+                raise FetchError(f"HTTP {resp.status}")
+            data = resp.read(max_bytes + 1)
+            return url, resp.getheader("Content-Type", ""), data
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise FetchError(str(e) or e.__class__.__name__) from None
+        finally:
+            conn.close()
+    raise FetchError("too many redirects")
+
+
+class IconLinkParser(HTMLParser):
+    """Collects <link rel="...icon..." href sizes type> of a page."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: List[Tuple[int, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        if tag != "link":
+            return
+        a = {k: (v or "") for k, v in attrs}
+        rel = a.get("rel", "").lower().split()
+        href = a.get("href", "").strip()
+        if not href or "icon" not in " ".join(rel) or "mask-icon" in rel:
+            return
+        score = 16
+        if "apple-touch-icon" in rel or "apple-touch-icon-precomposed" in rel:
+            score = 180
+        for size in a.get("sizes", "").lower().split():
+            if size == "any":
+                score = max(score, 512)
+            elif "x" in size and size.split("x", 1)[0].isdigit():
+                score = max(score, int(size.split("x", 1)[0]))
+        if a.get("type", "").lower() == "image/svg+xml" or href.lower().split("?")[0].endswith(".svg"):
+            score = max(score, 512)
+        self.links.append((score, href))
+
+
+def find_icon(page_url: str) -> Tuple[str, bytes]:
+    """Icon of a website: the links in its HTML (largest first), then /favicon.ico."""
+    candidates: List[str] = []
+    try:
+        final, ctype, html = fetch_url(page_url, FETCH_MAX_PAGE)
+        if "html" in ctype.lower() or html.lstrip()[:1] == b"<":
+            parser = IconLinkParser()
+            try:
+                parser.feed(html[:FETCH_MAX_PAGE].decode("utf-8", "replace"))
+            except Exception:                      # broken HTML: use what was found
+                pass
+            for _score, href in sorted(parser.links, key=lambda x: -x[0]):
+                candidates.append(href if href.startswith("data:") else urljoin(final, href))
+        base = final
+    except FetchError:
+        base = page_url
+    candidates.append(urljoin(base, "/favicon.ico"))
+    seen = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            if candidate.startswith("data:"):
+                return decode_image(candidate)
+            _url, _ctype, data = fetch_url(candidate, MAX_ICON_BYTES)
+            if len(data) > MAX_ICON_BYTES:
+                continue
+            mime = sniff_image(data)
+            if mime:
+                return mime, data
+        except (FetchError, ApiError):
+            continue
+    raise FetchError("no icon found")
+
+
+class IconFetcher:
+    """Background workers that fetch missing icons; progress for the admin page."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self._queue: "queue.Queue[Tuple[int, str]]" = queue.Queue()
+        self._lock = threading.Lock()
+        self._started = False
+        self._pending: set = set()
+        self.counts = {"queued": 0, "done": 0, "found": 0, "failed": 0}
+
+    def _start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        for _ in range(FETCH_WORKERS):
+            threading.Thread(target=self._work, daemon=True, name="icon-fetch").start()
+
+    def add(self, items: Iterable[Tuple[int, str]]) -> int:
+        added = 0
+        with self._lock:
+            if not self._pending:                  # new round: start counting afresh
+                self.counts = {"queued": 0, "done": 0, "found": 0, "failed": 0}
+            self._start()
+            for bid, url in items:
+                if bid in self._pending:
+                    continue
+                self._pending.add(bid)
+                self.counts["queued"] += 1
+                self._queue.put((bid, url))
+                added += 1
+        return added
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self.counts, running=bool(self._pending))
+
+    def _work(self) -> None:
+        while True:
+            bid, url = self._queue.get()
+            found = False
+            try:
+                mime, data = find_icon(url)
+                found = self.store.set_icon_if_missing(bid, mime, data)
+            except FetchError as e:
+                logger.info("icon for bookmark %s: %s", bid, e)
+            except Exception:
+                logger.exception("icon for bookmark %s failed", bid)
+            with self._lock:
+                self._pending.discard(bid)
+                self.counts["done"] += 1
+                self.counts["found" if found else "failed"] += 1
 
 
 # ---------------------------------------------------------------------------
@@ -821,10 +1122,12 @@ class MarksmanServer(ThreadingHTTPServer):
 
     def __init__(self, address: Tuple[str, int], store: Store, token: Optional[str],
                  hostnames: Iterable[str] = (), cert: Optional[str] = None,
-                 key: Optional[str] = None, admin_hash: Optional[str] = None) -> None:
+                 key: Optional[str] = None, admin_hash: Optional[str] = None,
+                 fetch_icons: bool = True) -> None:
         self.store = store
         self.token = token
         self.admin = AdminAuth(admin_hash)
+        self.fetcher = IconFetcher(store) if fetch_icons else None
         self.hostnames = frozenset(h.strip().lower() for h in hostnames if h.strip())
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
@@ -849,7 +1152,7 @@ class MarksmanServer(ThreadingHTTPServer):
 
 
 ROUTE_BOOKMARK = re.compile(r"^/api/bookmarks/(\d{1,12})$")
-ROUTE_BOOKMARK_ICON = re.compile(r"^/api/bookmarks/(\d{1,12})/icon$")
+ROUTE_BOOKMARK_ICON = re.compile(r"^/api/bookmarks/(\d{1,12})/(icon|image)$")
 ROUTE_ICON = re.compile(r"^/api/icons/(\d{1,12})$")
 
 
@@ -955,7 +1258,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(store.list(**list_params(query)))
             elif method == "POST":
                 self._require_admin()
-                self._send_json(store.create(self._read_json()), HTTPStatus.CREATED)
+                created = store.create(self._read_json())
+                # Fetch its icon in the background; an icon uploaded right after
+                # wins (the fetch only fills bookmarks that still have none).
+                if self.server.fetcher and created["url"].startswith(("http://", "https://")):
+                    self.server.fetcher.add([(created["id"], created["url"])])
+                self._send_json(created, HTTPStatus.CREATED)
             else:
                 raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
             return
@@ -976,15 +1284,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         m = ROUTE_BOOKMARK_ICON.match(path)
         if m:
-            bid = int(m.group(1))
+            bid, kind = int(m.group(1)), m.group(2)
             if method == "PUT":
                 self._require_admin()
-                self._send_json(store.set_icon(bid, self._read_json()))
+                self._send_json(store.set_icon(bid, self._read_json(), kind))
             elif method == "DELETE":
                 self._require_admin()
-                self._send_json(store.clear_icon(bid))
+                self._send_json(store.clear_icon(bid, kind))
             else:
                 raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
+            return
+        if path == "/api/icons/fetch":
+            self._require_admin()
+            if self.server.fetcher is None:
+                raise ApiError(HTTPStatus.NOT_FOUND, "Fetching icons is switched off (--no-fetch).")
+            if method == "POST":
+                self.server.fetcher.add(store.without_icon())
+            elif method != "GET":
+                raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
+            self._send_json(self.server.fetcher.status())
             return
         m = ROUTE_ICON.match(path)
         if m and method == "GET":
@@ -1011,14 +1329,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/info" and method == "GET":
             self._send_json({"version": __version__, "search": "fts5" if store.has_fts else "like",
                              "admin_enabled": self.server.admin.enabled,
-                             "can_edit": self._is_admin(), "name": store.name()})
+                             "can_edit": self._is_admin(), "name": store.name(),
+                             "logo_id": store.logo_id(),
+                             "fetch_icons": self.server.fetcher is not None})
             return
         if path == "/api/settings" and method == "PUT":
             self._require_admin()
             body = self._read_json()
-            if "name" not in body:
-                raise ApiError(HTTPStatus.BAD_REQUEST, "Nothing to change ('name').")
-            self._send_json({"name": store.set_name(body["name"])})
+            if "name" not in body and "logo" not in body:
+                raise ApiError(HTTPStatus.BAD_REQUEST, "Nothing to change ('name', 'logo').")
+            if "name" in body:
+                store.clean_name(body["name"])      # check first: a bad name changes nothing
+            if "logo" in body:                      # a bad logo raises before the name is set
+                store.set_logo(body["logo"])
+            if "name" in body:
+                store.set_name(body["name"])
+            self._send_json({"name": store.name(), "logo_id": store.logo_id()})
             return
         if path == "/api/admin/login" and method == "POST":
             session = self.server.admin.login(self._read_json().get("password"),
@@ -1187,6 +1513,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="TLS certificate (PEM) for HTTPS (env MARKSMAN_CERT)")
     p.add_argument("--key", default=env("MARKSMAN_KEY"),
                    help="private key for --cert, if not in the same file (env MARKSMAN_KEY)")
+    p.add_argument("--no-fetch", action="store_true", default=env_flag("MARKSMAN_NO_FETCH"),
+                   help="never fetch icons from the websites (env MARKSMAN_NO_FETCH=1)")
     p.add_argument("--hash-password", action="store_true",
                    help="read an admin password from stdin, print its hash for "
                         f"MARKSMAN_ADMIN_HASH and exit (at least {MIN_ADMIN_PASSWORD} characters)")
@@ -1225,7 +1553,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         token = load_or_create_token(os.path.join(os.path.dirname(store.path), "marksman.token"))
     try:
         server = MarksmanServer((args.host, args.port), store, token, args.hostname,
-                                args.cert, args.key, args.admin_hash)
+                                args.cert, args.key, args.admin_hash, not args.no_fetch)
     except (OSError, ssl.SSLError) as e:
         print(f"Cannot start on {args.host}:{args.port}: {e}", file=sys.stderr)
         sys.exit(2)

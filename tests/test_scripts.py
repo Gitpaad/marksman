@@ -175,6 +175,7 @@ class TestServiceFlow(unittest.TestCase):
         self.config = self.tmp / "config"
         self.env = dict(os.environ, PATH=f"{stub}:{os.environ.get('PATH', '')}",
                         XDG_CONFIG_HOME=str(self.config), STUB_DIR=str(self.tmp),
+                        MARKSMAN_NO_FETCH="1",          # no icon fetching from example.com
                         USER=os.environ.get("USER", "test"))
         self.env.pop("MARKSMAN_TOKEN", None)
         self.addCleanup(self._clean_up)

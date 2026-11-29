@@ -5,20 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="referrer" content="no-referrer">
     <title>Marksman — Bookmarks</title>
-    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="icon" id="favicon" href="/static/favicon.svg">
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/app.js" defer></script>
 </head>
 <body>
 
 <header>
-    <button class="logo" id="logo" type="button">🔖 <span class="logo-text" id="logoText">Marksman</span></button>
+    <button class="logo" id="logo" type="button"><span class="logo-mark" id="logoMark">🔖</span> <span class="logo-text" id="logoText">Marksman</span></button>
     <input class="search-box" id="searchInput" type="search" placeholder="Search bookmarks..." autocomplete="off" aria-label="Search bookmarks">
     <div class="actions">
         <button class="btn hidden" id="addBtn" type="button">+ Add</button>
         <button class="btn btn-ghost hidden" id="importBtn" type="button" title="Import">📥</button>
         <button class="btn btn-ghost" id="exportBtn" type="button" title="Export (JSON with icons)">📤</button>
-        <button class="btn btn-ghost" id="viewBtn" type="button" title="Show as list">☰</button>
         <button class="btn btn-ghost" id="themeBtn" type="button" title="Toggle theme">🌓</button>
         <button class="btn btn-ghost hidden" id="settingsBtn" type="button" title="Settings">⚙️</button>
         <button class="btn btn-ghost hidden" id="adminBtn" type="button" title="Admin login">🔒 Admin</button>
@@ -33,7 +32,14 @@
 </nav>
 
 <main>
-    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <div class="toolbar">
+        <div class="status" id="status" role="status" aria-live="polite"></div>
+        <div class="view-switch" role="group" aria-label="View">
+            <button type="button" data-view="tiles" title="Tiles" aria-label="Tiles">▦</button>
+            <button type="button" data-view="cards" title="Large: picture and description" aria-label="Large: picture and description">▣</button>
+            <button type="button" data-view="list" title="List" aria-label="List">☰</button>
+        </div>
+    </div>
     <div class="bm-list" id="bmList"></div>
     <div class="empty hidden" id="emptyState">
         <div class="empty-icon">🔖</div>
@@ -59,6 +65,15 @@
                 <button class="btn btn-sm btn-ghost hidden" id="iconRemove" type="button">Remove icon</button>
             </div>
             <div class="hint">PNG, JPEG, GIF, WebP, ICO or SVG, up to 256 KB. Without an icon a letter is shown.</div>
+        </div>
+        <div class="form-group">
+            <label for="editImageFile">Picture (large view)</label>
+            <div class="icon-row">
+                <span class="picture-preview" id="imagePreview"></span>
+                <input type="file" id="editImageFile" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.svg">
+                <button class="btn btn-sm btn-ghost hidden" id="imageRemove" type="button">Remove picture</button>
+            </div>
+            <div class="hint">Optional: a larger picture or logo for the large view, up to 1 MB. Without it the icon is shown.</div>
         </div>
         <div class="form-error" id="editError" role="alert"></div>
         <div class="form-actions">
@@ -105,9 +120,26 @@
             <input id="settingsName" maxlength="60" placeholder="Marksman" autocomplete="off">
             <div class="hint">Shown in the header and the browser tab for everyone. Empty: back to "Marksman".</div>
         </div>
+        <div class="form-group">
+            <label for="settingsLogoFile">Logo</label>
+            <div class="icon-row">
+                <span class="logo-preview" id="logoPreview"></span>
+                <input type="file" id="settingsLogoFile" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.svg">
+                <button class="btn btn-sm btn-ghost hidden" id="logoRemove" type="button">Remove logo</button>
+            </div>
+            <div class="hint">Shown in the header and the browser tab, up to 1 MB. Without a logo: 🔖.</div>
+        </div>
+        <div class="form-group" id="fetchGroup">
+            <label for="fetchBtn">Icons from the websites</label>
+            <div class="icon-row">
+                <button class="btn btn-sm btn-ghost" id="fetchBtn" type="button">Fetch missing icons</button>
+                <span class="fetch-status" id="fetchStatus" role="status"></span>
+            </div>
+            <div class="hint">The server briefly opens every bookmark without an icon and takes the icon of the website. New bookmarks get their icon this way automatically. Icons set by hand are never replaced.</div>
+        </div>
         <div class="form-error" id="settingsError" role="alert"></div>
         <div class="form-actions">
-            <button class="btn btn-ghost" id="settingsReset" type="button">Default</button>
+            <button class="btn btn-ghost" id="settingsReset" type="button" title="Default name">Default name</button>
             <button class="btn btn-ghost" id="settingsCancel" type="button">Cancel</button>
             <button class="btn" type="submit">Save</button>
         </div>
