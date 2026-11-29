@@ -127,7 +127,16 @@
                 <input type="file" id="settingsLogoFile" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.svg">
                 <button class="btn btn-sm btn-ghost hidden" id="logoRemove" type="button">Remove logo</button>
             </div>
-            <div class="hint">Shown in the header and the browser tab, up to 1 MB. Without a logo: 🔖.</div>
+            <div class="hint">Shown in the header and the browser tab, up to 1 MB. Without a logo: 🔖. In dark mode it sits on a light background, so dark lettering stays readable.</div>
+        </div>
+        <div class="form-group">
+            <label for="settingsLogoDarkFile">Logo for dark mode (optional)</label>
+            <div class="icon-row">
+                <span class="logo-preview dark-preview" id="logoDarkPreview"></span>
+                <input type="file" id="settingsLogoDarkFile" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico,.svg">
+                <button class="btn btn-sm btn-ghost hidden" id="logoDarkRemove" type="button">Remove</button>
+            </div>
+            <div class="hint">E.g. a white version of the logo. Used instead of the logo above in dark mode.</div>
         </div>
         <div class="form-group">
             <label for="settingsView">Default view</label>

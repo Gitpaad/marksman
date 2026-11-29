@@ -153,3 +153,13 @@ fallback for old browsers. Phones cap the number (4 tiles, 2 large cards) so a
 setting meant for a wide screen does not make the buttons unusable there. The
 columns are set through the CSSOM (`style.gridTemplateColumns`), which the
 strict CSP allows, not through a `style` attribute.
+
+## Pictures in dark mode (2.2)
+
+Many logos and icons are black on a transparent background and vanish on the
+dark theme. In dark mode, image icons, pictures and the logo therefore sit on
+a light plate (`--plate`); letter icons need none. Inverting colours with a
+CSS filter was rejected: it ruins coloured logos. For the logo of the tool,
+the admin can additionally upload a version for dark mode (setting
+`logo_dark_id`); the header holds both images and CSS shows the one that fits
+the theme, so switching the theme needs no reload.

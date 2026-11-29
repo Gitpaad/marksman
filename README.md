@@ -21,7 +21,9 @@ Python standard library only — no dependencies, no third-party requests.
 - 💾 SQLite storage (zero-config), old databases are migrated on start
 - 🔒 Access token, strict Content-Security-Policy, no CORS, localhost by default
 - 🛡 Admin mode: everyone views and searches, only the admin adds, edits and deletes
-- ⚙️ The admin can rename the tool and replace its logo (header and browser tab)
+- ⚙️ The admin can rename the tool and replace its logo (header and browser tab),
+  optionally with a separate logo for dark mode
+- 🌗 Dark mode keeps dark logos, icons and pictures readable on a light plate
 
 ## Quick Start
 
@@ -74,7 +76,12 @@ name restores "Marksman", "Remove logo" restores 🔖). The default view is what
 visitors see first; whoever switches the view keeps their own choice in that
 browser. "Buttons per row" sets the tiles (Auto or 2–12) and the large cards
 (Auto or 1–6) per row: fewer per row makes them wider and taller, icon and text
-grow with them. Phones show at most 4 tiles or 2 large cards per row. Also under ⚙️: **Fetch missing icons**
+grow with them. Phones show at most 4 tiles or 2 large cards per row.
+
+In dark mode, a logo, icon or picture with dark content (e.g. black lettering
+on a transparent background) would vanish; they are shown on a light plate.
+For the logo there is also an optional **Logo for dark mode** (e.g. a white
+version), shown instead in dark mode, without plate. Also under ⚙️: **Fetch missing icons**
 — the server briefly opens every bookmark without an icon and takes the icon
 of the website; newly added bookmarks get their icon this way automatically.
 Icons set by hand are never replaced. Addresses on the server itself and

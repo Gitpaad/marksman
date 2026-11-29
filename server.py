@@ -382,30 +382,40 @@ class Store:
             conn.close()
         return self.columns()
 
-    def logo_id(self) -> Optional[int]:
+    #: Logos of the tool: the normal one, and an optional one for dark mode.
+    LOGOS = {"logo": "logo_id", "logo_dark": "logo_dark_id"}
+
+    def logo_id(self, kind: str = "logo") -> Optional[int]:
+        key = self.LOGOS[kind]
         conn = self.connect()
         try:
-            row = conn.execute("SELECT value FROM settings WHERE key = 'logo_id'").fetchone()
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
             conn.close()
         return int(row["value"]) if row else None
 
-    def set_logo(self, payload: Any) -> Optional[int]:
-        """Logo of the tool: a data URL, or None/'' to go back to the default logo."""
+    @staticmethod
+    def check_logo(payload: Any) -> None:
+        if payload not in (None, ""):
+            decode_image(payload, MAX_IMAGE_BYTES, "Logo")
+
+    def set_logo(self, payload: Any, kind: str = "logo") -> Optional[int]:
+        """A logo of the tool: a data URL, or None/'' to remove it."""
+        key = self.LOGOS[kind]
         conn = self.connect()
         try:
             if payload in (None, ""):
-                conn.execute("DELETE FROM settings WHERE key = 'logo_id'")
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
             else:
                 mime, data = decode_image(payload, MAX_IMAGE_BYTES, "Logo")
                 image_id = self._store_icon(conn, mime, data)
-                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('logo_id', ?)",
-                             (str(image_id),))
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                             (key, str(image_id)))
             self._drop_orphan_icons(conn)
             conn.commit()
         finally:
             conn.close()
-        return self.logo_id()
+        return self.logo_id(kind)
 
     @staticmethod
     def clean_name(value: Any) -> str:
@@ -468,7 +478,8 @@ class Store:
             "DELETE FROM icons WHERE id NOT IN ("
             "SELECT icon_id FROM bookmarks WHERE icon_id IS NOT NULL "
             "UNION SELECT image_id FROM bookmarks WHERE image_id IS NOT NULL "
-            "UNION SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'logo_id')")
+            "UNION SELECT CAST(value AS INTEGER) FROM settings "
+            "WHERE key IN ('logo_id', 'logo_dark_id'))")
 
     # Picture columns of a bookmark: (column, size limit, name in messages).
     PICTURES = {"icon": ("icon_id", MAX_ICON_BYTES, "Icon"),
@@ -1408,6 +1419,7 @@ class Handler(BaseHTTPRequestHandler):
                              "admin_enabled": self.server.admin.enabled,
                              "can_edit": self._is_admin(), "name": store.name(),
                              "logo_id": store.logo_id(),
+                             "logo_dark_id": store.logo_id("logo_dark"),
                              "fetch_icons": self.server.fetcher is not None,
                              "default_view": store.default_view(),
                              "columns": store.columns()})
@@ -1415,9 +1427,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings" and method == "PUT":
             self._require_admin()
             body = self._read_json()
-            if not any(k in body for k in ("name", "logo", "default_view", "columns")):
+            keys = ("name", "logo", "logo_dark", "default_view", "columns")
+            if not any(k in body for k in keys):
                 raise ApiError(HTTPStatus.BAD_REQUEST,
-                               "Nothing to change ('name', 'logo', 'default_view', 'columns').")
+                               f"Nothing to change ({', '.join(repr(k) for k in keys)}).")
             # Check first: a bad value changes nothing.
             if "name" in body:
                 store.clean_name(body["name"])
@@ -1425,8 +1438,12 @@ class Handler(BaseHTTPRequestHandler):
                 store.clean_view(body["default_view"])
             if "columns" in body:
                 store.clean_columns(body["columns"])
-            if "logo" in body:                      # a bad logo raises before the rest is set
-                store.set_logo(body["logo"])
+            for kind in Store.LOGOS:
+                if kind in body:
+                    store.check_logo(body[kind])
+            for kind in Store.LOGOS:
+                if kind in body:
+                    store.set_logo(body[kind], kind)
             if "name" in body:
                 store.set_name(body["name"])
             if "default_view" in body:
@@ -1434,6 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
             if "columns" in body:
                 store.set_columns(body["columns"])
             self._send_json({"name": store.name(), "logo_id": store.logo_id(),
+                             "logo_dark_id": store.logo_id("logo_dark"),
                              "default_view": store.default_view(), "columns": store.columns()})
             return
         if path == "/api/admin/login" and method == "POST":

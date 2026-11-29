@@ -496,7 +496,7 @@ class TestAdmin(ServerTestCase):
         admin = {"X-Marksman-Admin": body["session"]}
         status, r, _ = self.call("PUT", "/api/settings", {"name": "  Team \t Links  "}, headers=admin)
         self.assertEqual((status, r), (200, {"name": "Team Links", "logo_id": None,
-                                             "default_view": "tiles",
+                                             "logo_dark_id": None, "default_view": "tiles",
                                              "columns": {"tiles": 0, "cards": 0}}))
         _, info, _ = self.call("GET", "/api/info")          # viewers see the new name
         self.assertEqual(info["name"], "Team Links")
@@ -689,6 +689,29 @@ class TestPicturesAndLogo(ServerTestCase):
         # Removing it goes back to the default logo and frees the data.
         status, r, _ = self.call("PUT", "/api/settings", {"logo": None}, headers=self.admin)
         self.assertEqual(r["logo_id"], None)
+        self.assertEqual(self.icons_in_db(), 0)
+
+    def test_logo_for_dark_mode(self):
+        status, _, _ = self.call("PUT", "/api/settings", {"logo_dark": PNG_URL})
+        self.assertEqual(status, 403)
+        status, r, _ = self.call("PUT", "/api/settings",
+                                 {"logo": PNG_URL, "logo_dark": _png_data_url(5)}, headers=self.admin)
+        self.assertEqual(status, 200, r)
+        self.assertIsNotNone(r["logo_dark_id"])
+        self.assertNotEqual(r["logo_id"], r["logo_dark_id"])
+        _, info, _ = self.call("GET", "/api/info")
+        self.assertEqual((info["logo_id"], info["logo_dark_id"]), (r["logo_id"], r["logo_dark_id"]))
+        # A bad dark logo changes nothing, not even the normal logo sent along.
+        status, _, _ = self.call("PUT", "/api/settings", {"logo": None, "logo_dark": "nope"},
+                                 headers=self.admin)
+        self.assertEqual(status, 415)
+        self.assertEqual(server.Store(self.db).logo_id(), r["logo_id"])
+        # Removing the normal logo keeps the dark one and its data.
+        status, r2, _ = self.call("PUT", "/api/settings", {"logo": None}, headers=self.admin)
+        self.assertEqual((r2["logo_id"], r2["logo_dark_id"]), (None, r["logo_dark_id"]))
+        self.assertEqual(self.icons_in_db(), 1)
+        status, r3, _ = self.call("PUT", "/api/settings", {"logo_dark": None}, headers=self.admin)
+        self.assertIsNone(r3["logo_dark_id"])
         self.assertEqual(self.icons_in_db(), 0)
 
     def test_logo_survives_cleanup_of_bookmark_pictures(self):

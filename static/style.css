@@ -3,6 +3,7 @@
     --text: #c9d1d9; --dim: #8b949e;
     --accent: #58a6ff; --green: #3fb950; --red: #f85149; --yellow: #d29922;
     --input: #0d1117; --radius: 10px;
+    --plate: #eef1f5;   /* light background for pictures in dark mode */
     color-scheme: dark;
 }
 [data-theme="light"] {
@@ -171,6 +172,25 @@ main { margin-left:220px; padding:72px 24px 24px; }
 }
 .big-desc, .big-host { font-size:13px; font-size:clamp(13px, 4.2cqw, 19px); color:var(--dim); line-height:1.4; }
 .big-desc { overflow:hidden; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; word-break:break-word; }
+
+/* Dark mode: pictures with dark content (black lettering, black icons) would
+   vanish on the dark background; they get a light plate. A logo with its own
+   dark-mode version is shown without plate. */
+[data-theme="light"] .logo-mark.has-light .logo-dark { display:none; }
+[data-theme="dark"] .logo-mark.has-dark .logo-light { display:none; }
+[data-theme="dark"] .logo-mark:not(.has-dark) .logo-light,
+[data-theme="dark"] img.tile-icon, [data-theme="dark"] img.big-icon, [data-theme="dark"] img.bm-favicon,
+[data-theme="dark"] .icon-preview img, [data-theme="dark"] .picture-preview img,
+[data-theme="dark"] .logo-preview:not(.dark-preview) img {
+    background:var(--plate);
+}
+[data-theme="dark"] .logo-mark:not(.has-dark) .logo-light { padding:3px 6px; border-radius:6px; }
+[data-theme="dark"] img.tile-icon, [data-theme="dark"] img.big-icon { padding:8%; }
+[data-theme="dark"] img.bm-favicon { padding:2px; }
+[data-theme="dark"] .big-picture.has-image { background:var(--plate); }
+/* Only a dark-mode logo and light mode: it is probably light itself, give it a dark plate. */
+[data-theme="light"] .logo-mark:not(.has-light) .logo-dark { background:#24292f; padding:3px 6px; border-radius:6px; }
+.logo-preview.dark-preview { background:#0d1117; color:#8b949e; }
 
 .empty { text-align:center; padding:60px; opacity:0.4; }
 .empty-icon { font-size:48px; margin-bottom:16px; }
